@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "name": "Portrait swirl",
+  "display_units": "inches",
+  "board_width_mm": 889.0,
+  "board_height_mm": 1270.0,
+  "columns": 21,
+  "margin_mm": 12.7,
+  "base_gap_mm": 1.0,
+  "fx": "-y",
+  "fy": "x",
+  "fz": "0.7 + 0.3*cos(pi*x)*cos(pi*y)",
+  "horizontal_scale_mm": 20.0,
+  "height_scale_mm": 50.0,
+  "height_offset_mm": 0.0,
+  "min_height_mm": 2.0,
+  "clearance_mm": 0.5,
+  "tab_width_mm": 4.0,
+  "allow_overhang": false
+}

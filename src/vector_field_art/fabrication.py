@@ -1,0 +1,359 @@
+"""Resumable whole-artwork checks and cutting layouts, without UI dependencies."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import asdict
+from itertools import combinations
+from threading import Event, Lock, Thread
+from time import perf_counter
+
+import numpy as np
+from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
+
+from .collision import CollisionReport, validate_artwork
+from .models import Artwork, Project, Pyramid
+from .packing import SheetLayout, SheetSettings, layout_fingerprint, pack_nets, validate_layout
+from .unfolding import NET_ALGORITHM_VERSION, Net, unfold_pyramid
+
+FABRICATION_VERSION = "1-whole-artwork"
+
+
+def settings_hash(settings: SheetSettings) -> str:
+    return hashlib.sha256(settings.model_dump_json().encode()).hexdigest()[:16]
+
+
+def input_key(artwork: Artwork, settings: SheetSettings) -> tuple[str, str, str, str]:
+    return (
+        artwork.project.geometry_hash(),
+        settings_hash(settings),
+        NET_ALGORITHM_VERSION,
+        FABRICATION_VERSION,
+    )
+
+
+def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[str]:
+    """Verify source lengths and reconstruct folded tabs in receiving-face frames."""
+    errors: list[str] = []
+    n = piece.base_side_count
+    if net.metadata.get("piece_id") != piece.id:
+        return ["The net belongs to a different piece."]
+    expected = {"base", *(f"side_{i}" for i in range(n))}
+    if set(net.faces) != expected or len(net.tabs) != n or len(net.score_segments) != 2 * n:
+        return ["The net is missing a face, tab or fold, or contains duplicates."]
+    try:
+        indices = net.metadata["face_vertex_indices"]
+        for name in expected:
+            ids = indices[name]
+            required = (
+                set(range(n)) if name == "base" else {int(name[5:]), (int(name[5:]) + 1) % n, n}
+            )
+            face = np.asarray(net.faces[name])
+            if set(ids) != required or len(ids) != len(required) or face.shape != (len(ids), 2):
+                return [f"{name}: source face identity is incorrect."]
+            source = piece.vertices[ids]
+            distances2 = np.linalg.norm(face[:, None] - face[None, :], axis=2)
+            distances3 = np.linalg.norm(source[:, None] - source[None, :], axis=2)
+            if not np.allclose(distances2, distances3, atol=1e-6, rtol=0):
+                errors.append(f"{name}: unfolded lengths differ from the source pyramid.")
+        if errors:
+            return errors
+        hinges = []
+        for first, second in combinations(sorted(expected), 2):
+            shared = set(indices[first]) & set(indices[second])
+            if len(shared) != 2:
+                continue
+            shared_ids = sorted(shared)
+            a = np.array([net.faces[first][indices[first].index(i)] for i in shared_ids])
+            b = np.array([net.faces[second][indices[second].index(i)] for i in shared_ids])
+            if np.allclose(a, b, atol=1e-6, rtol=0):
+                hinges.append(LineString(a))
+        folded: dict[str, list[Polygon]] = {}
+        for seam, tab in net.tabs.items():
+            host = net.metadata["tab_hosts"][seam]
+            receiver = net.metadata["tab_receivers"][seam]
+            host_ids, receiver_ids = indices[host], indices[receiver]
+            shared = set(host_ids) & set(receiver_ids)
+            if host == receiver or len(shared) != 2:
+                return [f"{seam}: invalid receiving face."]
+            edge = next(
+                i
+                for i in range(len(host_ids))
+                if {host_ids[i], host_ids[(i + 1) % len(host_ids)]} == shared
+            )
+            start_id, end_id = host_ids[edge], host_ids[(edge + 1) % len(host_ids)]
+            start = net.faces[host][edge]
+            along2 = net.faces[host][(edge + 1) % len(host_ids)] - start
+            along2 /= np.linalg.norm(along2)
+            outward = np.array([-along2[1], along2[0]])
+            if np.dot(net.faces[host].mean(axis=0) - start, outward) > 0:
+                outward *= -1
+            local = np.column_stack(((tab - start) @ along2, (tab - start) @ outward))
+            if np.min(local[:, 1]) < -1e-6:
+                errors.append(f"{seam}: tab extends into its host face.")
+            along3 = piece.vertices[end_id] - piece.vertices[start_id]
+            along3 /= np.linalg.norm(along3)
+            third = next(index for index in receiver_ids if index not in shared)
+            inward = piece.vertices[third] - piece.vertices[start_id]
+            inward -= np.dot(inward, along3) * along3
+            inward /= np.linalg.norm(inward)
+            folded3 = (
+                piece.vertices[start_id]
+                + np.outer(local[:, 0], along3)
+                + np.outer(local[:, 1], inward)
+            )
+            source = piece.vertices[receiver_ids]
+            rx = source[1] - source[0]
+            rx /= np.linalg.norm(rx)
+            ry = source[2] - source[0]
+            ry -= np.dot(ry, rx) * rx
+            ry /= np.linalg.norm(ry)
+            face_points = np.column_stack(((source - source[0]) @ rx, (source - source[0]) @ ry))
+            polygon = Polygon(
+                np.column_stack(((folded3 - source[0]) @ rx, (folded3 - source[0]) @ ry))
+            )
+            if not polygon.is_valid or not Polygon(face_points).buffer(1e-6).covers(polygon):
+                errors.append(f"{seam}: folded tab does not fit its receiving face.")
+            for i, vertex in enumerate(receiver_ids):
+                j = (i + 1) % len(receiver_ids)
+                if {vertex, receiver_ids[j]} != shared:
+                    if (
+                        polygon.distance(LineString([face_points[i], face_points[j]]))
+                        < project.tab_edge_clearance_mm - 1e-6
+                    ):
+                        errors.append(f"{seam}: receiving-edge clearance is too small.")
+                        break
+            folded.setdefault(receiver, []).append(polygon)
+            # A useful rectangular glue patch must touch the hinge and reach
+            # the configured depth, rather than just reaching it at one point.
+            minimum = project.min_tab_width_mm
+            patch = Polygon(local).buffer(1e-7)
+            reach = float(np.max(np.abs(local[:, 0]))) + 10 * minimum
+            bottom = patch.intersection(LineString([(-reach, 0), (reach, 0)]))
+            top = patch.intersection(LineString([(-reach, minimum), (reach, minimum)]))
+            if bottom.is_empty or top.is_empty:
+                errors.append(f"{seam}: no usable glue patch against the fold.")
+            else:
+                hinges.append(
+                    LineString(
+                        [start + along2 * bottom.bounds[0], start + along2 * bottom.bounds[2]]
+                    )
+                )
+                left, right = (
+                    max(bottom.bounds[0], top.bounds[0]),
+                    min(bottom.bounds[2], top.bounds[2]),
+                )
+                rectangle = Polygon([(left, 0), (right, 0), (right, minimum), (left, minimum)])
+                if right - left < 2 * minimum - 1e-6 or not Polygon(local).buffer(1e-6).covers(
+                    rectangle
+                ):
+                    errors.append(f"{seam}: usable glue patch is below the requested minimum.")
+        for receiver, polygons in folded.items():
+            if any(a.distance(b) <= 1e-6 for a, b in combinations(polygons, 2)):
+                errors.append(f"Folded tabs interfere on {receiver}.")
+        expected_scores = unary_union(hinges)
+        actual_scores = [LineString(segment) for segment in net.score_segments]
+        joined_scores = unary_union(actual_scores)
+        if (
+            len(hinges) != 2 * n
+            or not expected_scores.buffer(1e-6).covers(joined_scores)
+            or not joined_scores.buffer(1e-6).covers(expected_scores)
+            or abs(sum(s.length for s in actual_scores) - expected_scores.length) > 1e-4
+        ):
+            errors.append("Score paths must cover each actual face and tab hinge exactly once.")
+    except (KeyError, IndexError, ValueError, StopIteration, FloatingPointError) as error:
+        errors.append(f"The net could not be verified: {error}")
+    return errors
+
+
+class FabricationJob:
+    """One design/settings run; cancellation retains completed nets in memory.
+
+    The worker never accesses Streamlit. State copies are read under a lock;
+    only one worker may run this job at a time. Stop is observed between nets
+    and stages, so an individual geometric operation can finish first.
+    """
+
+    def __init__(self, artwork: Artwork, settings: SheetSettings):
+        self.artwork = artwork
+        self.settings = settings
+        self.key = input_key(artwork, settings)
+        self._lock = Lock()
+        self._cancel = Event()
+        self._thread: Thread | None = None
+        self._running = False
+        self._status = "Ready"
+        self._current = ""
+        self._elapsed = 0.0
+        self._started = 0.0
+        self._nets: dict[str, Net] = {}
+        self._failures: dict[str, str] = {}
+        self._geometry: CollisionReport | None = None
+        self._layout: SheetLayout | None = None
+        self._validation: dict | None = None
+        self._error: str | None = None
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "running": self._running,
+                "status": self._status,
+                "current": self._current,
+                "checked_nets": len(self._nets) + len(self._failures),
+                "valid_nets": len(self._nets),
+                "total": len(self.artwork.pyramids),
+                "failures": dict(self._failures),
+                "elapsed_seconds": self._elapsed
+                + (perf_counter() - self._started if self._running else 0),
+                "layout": self._layout,
+                "validation": self._validation,
+                "error": self._error,
+                "can_resume": not self._running and self._status in ("Cancelled", "Error"),
+            }
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def reuse_checked_nets(self, previous: FabricationJob) -> None:
+        """Reuse completed geometric work when only sheet settings changed."""
+        if (self.key[0], self.key[2:]) != (previous.key[0], previous.key[2:]):
+            return
+        with previous._lock:
+            if previous._running:
+                return
+            self._geometry = previous._geometry
+            self._nets = dict(previous._nets)
+            self._failures = dict(previous._failures)
+
+    def start(self) -> None:
+        self._begin()
+        self._thread = Thread(target=self._work, daemon=True, name="artwork-fabrication")
+        self._thread.start()
+
+    def run(self) -> dict:
+        """Synchronous entry point used by the CLI and tests."""
+        self._begin()
+        self._work()
+        return self.snapshot()
+
+    def _begin(self) -> None:
+        with self._lock:
+            if self._running:
+                raise ValueError("This cutting plan is already being prepared.")
+            self._cancel.clear()
+            self._running = True
+            self._started = perf_counter()
+            self._error = None
+            self._layout = None
+            self._validation = None
+
+    def _stage(self, status: str, current: str = "") -> None:
+        with self._lock:
+            self._status, self._current = status, current
+
+    def _cancelled(self) -> bool:
+        if not self._cancel.is_set():
+            return False
+        self._stage("Cancelled")
+        return True
+
+    def _report(self, *, completed: bool, packing_errors: list[str] | None = None) -> dict:
+        project = self.artwork.project
+        overhang = {
+            k: v for k, v in self.artwork.metrics.items() if k.startswith("overhang_") and v > 1e-6
+        }
+        geometry_pass = (
+            self._geometry is not None
+            and self._geometry.passed
+            and (not overhang or project.allow_overhang)
+        )
+        return {
+            "project_hash": project.geometry_hash(),
+            "settings": self.settings.model_dump(),
+            "settings_hash": settings_hash(self.settings),
+            "fabrication_version": FABRICATION_VERSION,
+            "net_algorithm_version": NET_ALGORITHM_VERSION,
+            "completed": completed,
+            "geometric_check_passed": geometry_pass,
+            "geometry": asdict(self._geometry) if self._geometry else None,
+            "geometry_method": "3D convex SAT; conservative projection lower bound for clearance",
+            "requested_ideal_clearance_mm": project.clearance_mm,
+            "board_overhang_mm": overhang,
+            "board_overhang_allowed": project.allow_overhang,
+            "expected_piece_count": len(self.artwork.pyramids),
+            "valid_net_count": len(self._nets),
+            "net_failures": dict(self._failures),
+            "net_check_passed": len(self._nets) == len(self.artwork.pyramids)
+            and not self._failures,
+            "packing_check_passed": self._layout is not None and not packing_errors,
+            "packing_errors": packing_errors or [],
+            "layout_fingerprint": layout_fingerprint(self._layout) if self._layout else None,
+            "sheet_count": self._layout.sheet_count if self._layout else 0,
+            "physical_material_validated": False,
+            "production_ready": False,
+            "scope": "Ideal solids, true-length nets, tab fit and final tab interference, sheet containment and cut spacing. Physical material behaviour and assembly require trials.",
+        }
+
+    def _work(self) -> None:
+        try:
+            if self._geometry is None or not self._geometry.completed:
+                self._stage("Checking 3D geometry")
+                self._geometry = validate_artwork(
+                    self.artwork, self.artwork.project.clearance_mm, max_seconds=120.0
+                )
+            if self._cancelled():
+                return
+            initial = self._report(completed=False)
+            if not initial["geometric_check_passed"]:
+                self._validation = initial
+                self._stage("Geometry needs attention")
+                return
+            project = self.artwork.project
+            for piece in self.artwork.pyramids:
+                if self._cancelled():
+                    return
+                if piece.id in self._nets or piece.id in self._failures:
+                    continue
+                self._stage("Checking nets", piece.id)
+                try:
+                    net = unfold_pyramid(
+                        piece,
+                        None if project.tab_sizing == "auto" else project.tab_width_mm,
+                        min_tab_width_mm=project.min_tab_width_mm,
+                        tab_edge_clearance_mm=project.tab_edge_clearance_mm,
+                    )
+                    errors = validate_net_geometry(piece, net, project)
+                    if errors:
+                        raise ValueError("; ".join(errors))
+                    with self._lock:
+                        self._nets[piece.id] = net
+                except ValueError as error:
+                    with self._lock:
+                        self._failures[piece.id] = str(error)
+            if self._cancelled():
+                return
+            if self._failures:
+                self._validation = self._report(completed=True)
+                self._stage("Nets need attention")
+                return
+            self._stage("Packing cutting sheets")
+            try:
+                layout = pack_nets(list(self._nets.values()), self.settings)
+                errors = validate_layout(layout, [p.id for p in self.artwork.pyramids])
+            except ValueError as error:
+                layout, errors = None, [str(error)]
+            if self._cancelled():
+                return
+            with self._lock:
+                self._layout = layout if not errors else None
+            self._validation = self._report(completed=True, packing_errors=errors)
+            self._stage("Ready to export" if not errors else "Sheets need attention")
+        except Exception as error:
+            with self._lock:
+                self._error = f"{type(error).__name__}: {error}"
+            self._stage("Error")
+        finally:
+            with self._lock:
+                self._elapsed += perf_counter() - self._started
+                self._running = False

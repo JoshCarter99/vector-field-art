@@ -1,0 +1,211 @@
+"""Fabrication invariants that must hold before a physical calibration cut."""
+
+import json
+import re
+from itertools import combinations
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import pytest
+from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
+
+from vector_field_art.models import Pyramid
+from vector_field_art.svg_export import SheetFitError, export_net_svg
+from vector_field_art.unfolding import UnfoldingError, unfold_pyramid
+
+
+def pyramid(apex=(10.0, -4.0, 40.0), radius=20.0, side_count=6):
+    angles = np.radians(180 / side_count + 360 / side_count * np.arange(side_count))
+    base = np.column_stack((radius * np.cos(angles), radius * np.sin(angles), np.zeros(side_count)))
+    vertices = np.vstack((base, np.array(apex)))
+    return Pyramid("R001-C001", 0, 0, np.zeros(3), vertices, np.array(apex))
+
+
+@pytest.mark.parametrize("apex", [(0, 0, 40), (10, -4, 40), (35, 15, 25)])
+@pytest.mark.parametrize("side_count", [4, 6])
+def test_faces_preserve_every_source_distance_and_full_base(apex, side_count):
+    original = pyramid(apex, side_count=side_count)
+    net = unfold_pyramid(original)
+    assert set(net.faces) == {"base", *(f"side_{i}" for i in range(side_count))}
+    assert len(net.faces["base"]) == side_count
+    assert net.metadata["base_side_count"] == side_count
+    assert net.metadata["base_shape"] == ("square" if side_count == 4 else "hexagon")
+    for name, face in net.faces.items():
+        indices = net.metadata["face_vertex_indices"][name]
+        for a, b in combinations(range(len(indices)), 2):
+            expected = np.linalg.norm(original.vertices[indices[a]] - original.vertices[indices[b]])
+            assert np.linalg.norm(face[a] - face[b]) == pytest.approx(expected, abs=1e-8)
+
+
+@pytest.mark.parametrize("side_count", [4, 6])
+def test_faces_tabs_and_cut_outline_are_consistent(side_count):
+    net = unfold_pyramid(pyramid(side_count=side_count))
+    assert len(net.tabs) == side_count  # 1 open lateral seam + remaining base seams
+    assert len(net.score_segments) == 2 * side_count  # face hinges + tab hinges
+    expected_seams = {
+        f"base_{i}" for i in range(side_count) if i != net.metadata["base_hinge_side"]
+    }
+    expected_seams.add(f"apex_{net.metadata['apex_seam_vertex']}")
+    assert set(net.tabs) == expected_seams
+    assert min(net.metadata["tab_widths_mm"].values()) >= 1.5
+    pieces = [Polygon(p) for p in [*net.faces.values(), *net.tabs.values()]]
+    for a, b in combinations(pieces, 2):
+        assert a.intersection(b, grid_size=1e-8).area < 1e-7
+    combined = unary_union(pieces)
+    outline = Polygon(net.outline)
+    assert outline.is_valid and not outline.interiors
+    assert outline.symmetric_difference(combined, grid_size=1e-8).area < 1e-5
+    assert outline.area == pytest.approx(sum(p.area for p in pieces), abs=1e-5)
+    assert net.metadata["piece_id"] == "R001-C001"
+
+
+@pytest.mark.parametrize("side_count", [4, 6])
+@pytest.mark.parametrize("apex", [(35, 15, 25), (120, -40, 100)])
+@pytest.mark.parametrize("clearance", [2.0, 3.5])
+def test_tabs_fit_their_receiving_faces_after_folding(side_count, apex, clearance):
+    original = pyramid(apex, side_count=side_count)
+    net = unfold_pyramid(original, tab_edge_clearance_mm=clearance)
+    for seam, points in net.tabs.items():
+        host = net.metadata["tab_hosts"][seam]
+        receiver = net.metadata["tab_receivers"][seam]
+        host_ids = net.metadata["face_vertex_indices"][host]
+        receiver_ids = net.metadata["face_vertex_indices"][receiver]
+        seam_ids = set(host_ids) & set(receiver_ids)
+        assert len(seam_ids) == 2
+        # Find this edge in the host face's cyclic ordering. Base has a
+        # clockwise developed orientation, while side faces are CCW.
+        for i, start_id in enumerate(host_ids):
+            end_id = host_ids[(i + 1) % len(host_ids)]
+            if {start_id, end_id} == seam_ids:
+                break
+        start, end = net.faces[host][i], net.faces[host][(i + 1) % len(host_ids)]
+        along2 = (end - start) / np.linalg.norm(end - start)
+        outward2 = np.array([along2[1], -along2[0]])
+        if host == "base":
+            outward2 *= -1
+        flat_tab = Polygon(
+            np.column_stack(((points - start) @ along2, (points - start) @ outward2))
+        )
+        source_start = original.vertices[start_id]
+        along3 = original.vertices[end_id] - source_start
+        along3 /= np.linalg.norm(along3)
+        third_id = next(index for index in receiver_ids if index not in seam_ids)
+        inward3 = original.vertices[third_id] - source_start
+        inward3 -= np.dot(inward3, along3) * along3
+        inward3 /= np.linalg.norm(inward3)
+        relative = original.vertices[receiver_ids] - source_start
+        destination_points = np.column_stack((relative @ along3, relative @ inward3))
+        destination = Polygon(destination_points)
+        assert destination.buffer(1e-6).covers(flat_tab)
+        for edge, vertex_id in enumerate(receiver_ids):
+            next_edge = (edge + 1) % len(receiver_ids)
+            if {vertex_id, receiver_ids[next_edge]} == seam_ids:
+                continue
+            receiver_edge = LineString([destination_points[edge], destination_points[next_edge]])
+            assert flat_tab.distance(receiver_edge) >= clearance - 1e-6
+    # The inset can shorten the hinge at either end; score only the attached
+    # boundary, rather than the original longer tab template's fold line.
+    for (seam, tab), (a, b) in zip(net.tabs.items(), net.score_segments[-side_count:]):
+        score = LineString([a, b])
+        host = Polygon(net.faces[net.metadata["tab_hosts"][seam]])
+        assert score.length >= net.metadata["minimum_tab_width_mm"] - 1e-6
+        assert Polygon(tab).boundary.buffer(1e-6).covers(score)
+        assert host.boundary.buffer(1e-6).covers(score)
+        actual_hinge = Polygon(tab).intersection(host, grid_size=1e-8)
+        assert actual_hinge.length == pytest.approx(score.length, abs=1e-6)
+    assert net.metadata["folded_tab_fit_verified"] is True
+    assert net.metadata["tab_edge_clearance_mm"] == clearance
+    assert net.metadata["tab_edge_clearance_verified"] is True
+    assert net.metadata["folded_tab_interference_verified"] is True
+    assert net.metadata["folded_tab_interference_scope"] == "ideal_final_face_placement"
+    assert net.metadata["physical_assembly_verified"] is False
+
+
+def test_unusable_geometry_and_tab_dimensions_fail_explicitly():
+    with pytest.raises(UnfoldingError, match="above"):
+        unfold_pyramid(pyramid((0, 0, 0)))
+    with pytest.raises(UnfoldingError, match="Tab widths"):
+        unfold_pyramid(pyramid(), tab_width_mm=1, min_tab_width_mm=1.5)
+    with pytest.raises(UnfoldingError, match="No nonoverlapping"):
+        unfold_pyramid(pyramid((0, 0, 0.2), radius=0.1))
+    with pytest.raises(UnfoldingError, match="four or six"):
+        unfold_pyramid(pyramid(side_count=5))
+
+
+@pytest.mark.parametrize("clearance", [-1, float("nan"), float("inf")])
+def test_invalid_tab_clearance_fails(clearance):
+    with pytest.raises(UnfoldingError, match="clearance"):
+        unfold_pyramid(pyramid(), tab_edge_clearance_mm=clearance)
+
+
+@pytest.mark.parametrize("side_count", [4, 6])
+def test_impossible_tab_clearance_fails_without_relaxing_it(side_count):
+    with pytest.raises(UnfoldingError, match="1000 mm receiving-edge clearance"):
+        unfold_pyramid(pyramid(side_count=side_count), tab_edge_clearance_mm=1000)
+
+
+@pytest.mark.parametrize("side_count", [4, 6])
+def test_svg_uses_millimetres_and_separates_closed_cut_from_open_scores(side_count):
+    net = unfold_pyramid(pyramid(side_count=side_count))
+    root = ET.fromstring(export_net_svg(net))
+    ns = {"s": "http://www.w3.org/2000/svg"}
+    assert root.attrib["width"] == "292.1mm"
+    assert root.attrib["height"] == "596.9mm"
+    assert root.attrib["viewBox"] == "0 0 292.1 596.9"
+    cut = root.find("s:g[@id='CUT']/s:path", ns)
+    score = root.find("s:g[@id='SCORE']/s:path", ns)
+    assert cut is not None and score is not None
+    assert cut.attrib["d"].endswith(" Z")
+    assert "Z" not in score.attrib["d"]
+    assert score.attrib["d"].count("M ") == 2 * side_count
+    assert root.find(".//s:text", ns) is None
+    metadata = json.loads(root.find("s:metadata", ns).text)
+    assert metadata["scale"] == 1.0
+    assert metadata["mirrored"] is False
+    assert metadata["purpose"] == "calibration_only"
+    assert metadata["physical_assembly_verified"] is False
+    assert metadata["base_side_count"] == side_count
+    assert metadata["base_shape"] == ("square" if side_count == 4 else "hexagon")
+    assert metadata["tab_edge_clearance_mm"] == 2.0
+    assert metadata["tab_edge_clearance_verified"] is True
+    assert metadata["drawing_width_mm"] == pytest.approx(np.ptp(net.outline[:, 0]))
+    points = np.array(
+        [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", cut.attrib["d"])]
+    ).reshape(-1, 2)
+    # Converting screen Y back to mathematical Y preserves preview handedness.
+    np.testing.assert_allclose(
+        np.diff(points, axis=0) * [1, -1], np.diff(net.outline, axis=0), atol=1.1e-6
+    )
+    assert Polygon(points * [1, -1]).exterior.is_ccw == Polygon(net.outline).exterior.is_ccw
+    score_points = np.array(
+        [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", score.attrib["d"])]
+    ).reshape(-1, 2)
+    # Both operation layers receive the same screen-coordinate conversion.
+    np.testing.assert_allclose(
+        (score_points - points[0]) * [1, -1],
+        np.asarray(net.score_segments).reshape(-1, 2) - net.outline[0],
+        atol=1.1e-6,
+    )
+
+
+def test_export_rotates_to_fit_and_never_shrinks():
+    net = unfold_pyramid(pyramid())
+    width, height = np.ptp(net.outline, axis=0)
+    assert abs(width - height) > 1.0
+    svg = export_net_svg(
+        net, sheet_width_mm=height + 0.2, sheet_height_mm=width + 0.2, margin_mm=0.1
+    )
+    root = ET.fromstring(svg)
+    metadata = json.loads(root.find("{http://www.w3.org/2000/svg}metadata").text)
+    assert metadata["rotated_90_degrees"] is True
+    assert metadata["scale"] == 1.0
+    with pytest.raises(SheetFitError, match="not been scaled"):
+        export_net_svg(net, sheet_width_mm=20, sheet_height_mm=20)
+
+
+@pytest.mark.parametrize("margin", [-1, 200, float("nan")])
+def test_export_rejects_invalid_sheet_margins(margin):
+    net = unfold_pyramid(pyramid())
+    with pytest.raises(SheetFitError):
+        export_net_svg(net, margin_mm=margin)

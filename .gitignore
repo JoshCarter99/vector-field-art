@@ -1,0 +1,17 @@
+.venv/
+.tools/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+exports/
+dist/
+.streamlit/secrets.toml
+*.log
+.env
+.env.*
+!.env.example
+.ipynb_checkpoints/
+.DS_Store
+
