@@ -329,7 +329,7 @@ def test_field_coordinates_map_across_entire_board_and_saved_inputs_reproduce():
     art = build_artwork(project)
     for pyramid in art.pyramids:
         np.testing.assert_allclose(pyramid.raw_vector[:2], 2 * pyramid.centre[:2] / [889, 1270] - 1)
-        assert pyramid.displacement[2] == 53
+        assert pyramid.displacement[2] == 103
     repeated = build_artwork(Project.model_validate_json(project.model_dump_json()))
     np.testing.assert_array_equal(repeated.grid.centres, art.grid.centres)
     assert repeated.metrics == art.metrics

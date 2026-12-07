@@ -31,9 +31,9 @@ def test_generated_settings_cannot_mutate_without_rebuilding():
     artwork = build_artwork(project)
     original_hash = artwork.project.geometry_hash()
     with pytest.raises(ValidationError, match="frozen"):
-        project.height_scale_mm = 100
+        project.height_scale_mm = 200
     assert artwork.project.geometry_hash() == original_hash
-    assert artwork.project.height_scale_mm == 50
+    assert artwork.project.height_scale_mm == 100
 
 
 @pytest.mark.parametrize(
