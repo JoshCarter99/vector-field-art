@@ -70,6 +70,14 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
         "Quantum Probability",
         "Resonant Membrane",
         "Crossing Seas",
+        "Interference - Metamorphosis",
+        "Eddy Garden - Unravelling",
+        "Migration",
+        "Fault Lines",
+        "Tidal Mosaic",
+        "Double Slit - Wavefronts",
+        "Crossing Seas - Shoals",
+        "Resonant Membrane - Trio",
     ]
     assert widget(app, "selectbox", "Field preset").options == expected
     original = app.session_state["project_json"]

@@ -1,4 +1,4 @@
-"""Launch the artwork studio with eddy designs and seven physics-inspired presets."""
+"""Launch the artwork studio with evolving patterns and richer wavefront designs."""
 
 from vector_field_art.ui.app import main
 

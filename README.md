@@ -41,7 +41,7 @@ The menu keeps **Swirl, Orbit, Eddy Garden and Woven Currents**, and adds **Warp
 
 Rebuild the curated presets with `.\.venv\Scripts\python.exe examples/build_eddy_presets.py`. The original ten-design catalogue below is retained as an archive; rebuilding it does not replace the current app menu.
 
-## Physics-inspired presets
+## Physics-inspired presetsThe **evolving collection** adds eight alternatives while retaining every original: **Interference - Metamorphosis**, **Eddy Garden - Unravelling**, **Migration**, **Fault Lines**, **Tidal Mosaic**, **Double Slit - Wavefronts**, **Crossing Seas - Shoals** and **Resonant Membrane - Trio**. These combine gradual changes in scale, direction and repetition with quieter focal regions. Double Slit - Wavefronts uses squared instantaneous summed amplitude for height and the combined wave slopes for lean; the original Double Slit retains its time-averaged intensity mapping. Shoals is an artistic refraction-inspired variant, not a depth simulation. Regenerate this independent collection with `python examples/build_evolving_presets.py`. The existing doubled lean/height convention still applies. Run fabrication checks for any chosen design before cutting.
 
 Seven additional presets sit alongside the eddy collection: **Double Slit**, **Duck Wake**, **Electric Dipole**, **Twin Currents**, **Quantum Probability**, **Resonant Membrane** and **Crossing Seas**. Open **Physics behind this design** below the preset selector for the model, the height/lean mapping, approximations and a source link. The earlier artistic **Interference** preset remains separate from **Double Slit**.
 

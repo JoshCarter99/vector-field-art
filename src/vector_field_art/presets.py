@@ -48,7 +48,7 @@ def _load_presets() -> dict[str, FieldPreset]:
         )
     }
     records = []
-    for filename in ("design_presets.json", "physics_presets.json"):
+    for filename in ("design_presets.json", "physics_presets.json", "evolving_presets.json"):
         source = files("vector_field_art").joinpath(filename)
         records.extend(json.loads(source.read_text(encoding="utf-8")))
     for record in records:

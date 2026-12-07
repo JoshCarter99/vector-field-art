@@ -112,3 +112,27 @@ def test_double_slit_central_bright_fringe_and_quantum_boundary_nodes():
     )
     density = FIELD_PRESETS["Quantum Probability"].project.fz
     np.testing.assert_allclose(evaluate_expression(density, np.ones_like(y), y), 0, atol=1e-28)
+
+
+def test_wavefront_variant_uses_superposition_for_height_and_lean():
+    project = FIELD_PRESETS["Double Slit - Wavefronts"].project
+    x, y = np.array([-0.7, -0.2, 0.3, 0.8]), np.array([0.2, -0.5, 0.65, -0.3])
+    k = 5 * np.pi
+
+    def amplitude(x, y):
+        return np.cos(k * np.sqrt((x + 0.42) ** 2 + y * y + 0.025)) + np.cos(
+            k * np.sqrt((x - 0.42) ** 2 + y * y + 0.025) + 0.7
+        )
+
+    h = 1e-6
+    np.testing.assert_allclose(evaluate_expression(project.fz, x, y), amplitude(x, y) ** 2 / 4)
+    np.testing.assert_allclose(
+        evaluate_expression(project.fx, x, y),
+        (amplitude(x + h, y) - amplitude(x - h, y)) / (2 * h * k),
+        atol=1e-8,
+    )
+    np.testing.assert_allclose(
+        evaluate_expression(project.fy, x, y),
+        (amplitude(x, y + h) - amplitude(x, y - h)) / (2 * h * k),
+        atol=1e-8,
+    )
