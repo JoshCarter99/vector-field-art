@@ -61,6 +61,11 @@ const chart = {isConnected: true, style: {}, clientWidth: 800, clientHeight: 660
     addEventListener: (name, fn) => dom[name] = fn,
     removeListener: (name, fn) => {if (events[name] === fn) delete events[name];},
     on: (name, fn) => events[name] = fn};
+const documentEvents = {};
+chart.ownerDocument = {
+  addEventListener: (name, fn) => documentEvents[name] = fn,
+  removeEventListener: (name, fn) => {if(documentEvents[name] === fn) delete documentEvents[name];}
+};
 const status = {};
 global.ResizeObserver = class {
     constructor(callback) { observer = callback; }
@@ -82,7 +87,10 @@ global.window = {Plotly: {
       // Simulate replacing the event emitter during a hot update.
       for (const name of Object.keys(events)) delete events[name];
     },
-    restyle: async (el, update, indices) => {
+    update: async (el, update, layout, indices) => {
+      // Plotly can otherwise rebuild its GL scene from the stale layout camera.
+      assert.deepEqual(layout['scene.camera'], el._fullLayout?.scene?._scene?.getCamera?.() ?? el.layout.scene.camera);
+      el.layout.scene.camera = layout['scene.camera'];
       restyled.push(indices);
       for (const key of Object.keys(update)) el.data[indices[0]][key] = update[key][0];
     },
@@ -132,30 +140,48 @@ const parentElement = {querySelector: name => name.includes('plot') ? chart : st
   const pointer = {clientX:0, clientY:0, button:0};
   dom.pointerdown(pointer);
   events.plotly_click({points:[{data:{name:'Board'}}]});
-  dom.pointerup(pointer);
+  documentEvents.pointerup(pointer);
   assert.equal(triggers.length, 0);
   dom.pointerdown(pointer);
   events.plotly_click({points:[point]});
   assert.equal(triggers.length, 0); // Plotly may emit on press: wait for release.
-  dom.pointerup(pointer);
+  documentEvents.pointerup(pointer);
   assert.deepEqual(triggers.pop(), ['pick', {piece_id:'R002-C002', project_hash:'project-a'}]);
   dom.pointerdown({clientX:0, clientY:0, button:0});
   dom.pointermove({clientX:20, clientY:1, buttons:1});
   events.plotly_click({points:[point]});
-  dom.pointerup({clientX:20, clientY:1, button:0});
+  documentEvents.pointerup({clientX:20, clientY:1, button:0});
   assert.equal(triggers.length, 0);
   // Mesh faces may emit hover only, even on a click.
   dom.pointerdown({clientX:20, clientY:1, button:0});
   events.plotly_hover({points:[point]});
-  dom.pointerup({clientX:20, clientY:1, button:0});
+  documentEvents.pointerup({clientX:20, clientY:1, button:0});
   assert.equal(triggers.pop()[1].piece_id, 'R002-C002');
   events.plotly_hover({points:[point]});
   assert.equal(triggers.length, 0); // Hover alone never selects.
   // Desktop embedded browser input can use the mouse event family alone.
   dom.mousedown(pointer);
   events.plotly_hover({points:[point]});
-  dom.mouseup(pointer);
+  documentEvents.mouseup(pointer);
   assert.equal(triggers.pop()[1].piece_id, 'R002-C002');
+  // Slight hand jitter still counts as a click, even with a drag cover.
+  dom.pointerdown(pointer);
+  events.plotly_hover({points:[point]});
+  dom.pointerleave();
+  documentEvents.pointerup({clientX:2,clientY:1,button:0});
+  assert.equal(triggers.pop()[1].piece_id, 'R002-C002');
+  // A drag on that cover must not select, even if it returns to its start.
+  dom.pointerdown(pointer);
+  documentEvents.pointermove({clientX:30,clientY:0,buttons:1});
+  documentEvents.pointerup(pointer);
+  assert.equal(triggers.length,0);
+  // A delayed face result after release can complete the same click once.
+  dom.pointerdown({clientX:50,clientY:50,button:0});
+  documentEvents.pointerup({clientX:50,clientY:50,button:0});
+  events.plotly_hover({points:[point]});
+  assert.equal(triggers.pop()[1].piece_id,'R002-C002');
+  events.plotly_hover({points:[point]});
+  assert.equal(triggers.length,0);
   chart.layout.scene.camera = {eye:{x:7}};
   events.plotly_relayout({'scene.camera': chart.layout.scene.camera});
   const appearance = payload('a', 'project-a');
@@ -175,11 +201,15 @@ const parentElement = {querySelector: name => name.includes('plot') ? chart : st
   selection.data.figure.data = [{type:'mesh3d'}, {meta:{vfa_selection:true}, x:[1],y:[2],z:[3],customdata:['one']}];
   render(selection); await chart.__vfaPreview.queue;
   const fullRenders = rendered.length;
+  const selectedCamera = {eye:{x:1,y:-.8,z:.4},center:{x:.1,y:.2,z:.3},up:{x:0,y:0,z:1}};
+  chart._fullLayout = {scene:{_scene:{getCamera:() => selectedCamera}}};
   selection.data.figure.data[1].x = [9];
   render(selection); await chart.__vfaPreview.queue;
   assert.equal(rendered.length, fullRenders);
   assert.deepEqual(restyled.at(-1), [1]);
   assert.deepEqual(chart.data[1].x, [9]);
+  assert.deepEqual(chart.layout.scene.camera,selectedCamera);
+  delete chart._fullLayout;
   const frame = payload('a', 'project-a');
   Object.assign(frame.data.figure.layout.scene, {aspectratio:{x:1,y:1,z:1},
     xaxis:{range:[-100,100]},yaxis:{range:[-100,100]},zaxis:{range:[-100,100]}});
@@ -195,7 +225,7 @@ const parentElement = {querySelector: name => name.includes('plot') ? chart : st
   assert.equal(rendered.at(-1).scene.camera.eye.x, 1);
   dom.pointerdown(pointer);
   events.plotly_click({points:[point]});
-  dom.pointerup(pointer);
+  documentEvents.pointerup(pointer);
   assert.equal(triggers.pop()[1].project_hash, 'project-b');
   render(payload('b', 'project-b', false));
   await chart.__vfaPreview.queue;
@@ -206,7 +236,7 @@ const parentElement = {querySelector: name => name.includes('plot') ? chart : st
   await chart.__vfaPreview.queue;
   dom.pointerdown(pointer);
   events.plotly_click({points:[point]});
-  dom.pointerup(pointer);
+  documentEvents.pointerup(pointer);
   assert.equal(triggers.length, 0);
   // An old cleanup must leave a connected chart alone, and still release it
   // on real unmount even though many data updates have happened since mount.
@@ -218,6 +248,7 @@ const parentElement = {querySelector: name => name.includes('plot') ? chart : st
   await chart.__vfaPreview.queue;
   assert.equal(purgeCount, 1);
   assert.equal(disconnectCount, 1);
+  assert.equal(Object.keys(documentEvents).length,0);
 })().catch(err => {console.error(err); process.exitCode=1;});
 """
     )

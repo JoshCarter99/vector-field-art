@@ -30,7 +30,7 @@ The application runs on your computer. The original notebook remains available a
 - Three field expressions with separate lean and height controls, plus Swirl and the curated eddy-inspired designs in **Field preset**.
 - Pyramid and vector views, with perspective, top, front and side cameras and height/lean colouring. Orbit, pan and zoom stay in place when generating artwork, applying a field preset or changing display type or colour. Choosing a different Camera preset deliberately changes the view.
 - A single **Artwork colour** picker defaults to Ivory (`#d7d2c5`) and accepts any paper colour. In **Surface → Solid colour**, the pyramids and backing board share that colour. Height/Lean views retain their measurement colours and flagged pieces remain red. Colour persists during the session and does not alter fabrication settings or SVG operation colours.
-- Fixed studio lighting: direction 90°, angle above board 78°, fill light 0.25 and main light strength 1.0. Lighting stays fixed to the board while the camera orbits. It changes face shading; cast shadows between pieces are not simulated.
+- Lighting defaults to direction 90°, angle above board 78° and fill light 0.25. Choose a lighting preset or expand **Adjust light angle and contrast** to change those values. Main light strength stays fixed at 1.0. Lighting stays fixed to the board while the camera orbits. It changes face shading; cast shadows between pieces are not simulated.
 - Piece selection reuses cached artwork geometry, assembly maps and placement downloads. The main preview updates only the amber selection outline instead of rebuilding the full mesh.
 - Height, signed X/Y offsets, complete bounds, overhang, volume, surface area and per-piece CSV measurements.
 - Whole-solid 3D intersection tests and conservative clearance checks, with flagged pieces highlighted.
@@ -65,9 +65,9 @@ Rebuild this separate collection with `.\.venv\Scripts\python.exe examples/build
 
 Open [the visual design catalogue](exports/design_catalogue/catalogue.html) to compare ten original compositions: Orbit, Eccentric Halo, Spiral Bloom, Ribbon Cycle, Eddy Garden, Tidal Eye, Corner Bloom, Woven Currents, Night Fold and Square Drift. Each includes artwork and vector-field previews, editable equations, suggested colour and loadable project JSON. The [complete catalogue ZIP](exports/design_catalogue.zip) works offline after extraction; open `catalogue.html` with its `projects` and `previews` folders alongside it.
 
-For the current collection, choose a design under **Field preset**, then select **Use field preset**. It applies the saved name, equations, base shape, lean scale and height settings while keeping your committed board dimensions, units, column count, margins, base gap and fabrication settings. Swirl applies its equations and default lean/height while preserving the current name and base shape. App defaults use twice the original X/Y lean and relief height: Swirl starts with a 40 mm horizontal scale and 100 mm height scale; the ten catalogue designs double both height scale and offset as well as horizontal scale. Applying a preset again does not double it again. Saved catalogue JSON files retain their original dimensions and validation records. The archived Square Drift project uses square bases. Paper colour remains your choice in Artwork; lighting uses the fixed studio setup. Presets replace the committed field immediately; submit any pending form edits with **Generate artwork** first.
+For the current collection, choose a design under **Field preset**, then select **Use field preset**. It applies the saved name, equations, base shape, lean scale and height settings while keeping your committed board dimensions, units, column count, margins, base gap and fabrication settings. Swirl applies its equations and default lean/height while preserving the current name and base shape. App defaults use twice the original X/Y lean and relief height: Swirl starts with a 40 mm horizontal scale and 100 mm height scale; the ten catalogue designs double both height scale and offset as well as horizontal scale. Applying a preset again does not double it again. Saved catalogue JSON files retain their original dimensions and validation records. The archived Square Drift project uses square bases. Paper colour remains your choice in Artwork; lighting starts with the studio defaults. Presets replace the committed field immediately; submit any pending form edits with **Generate artwork** first.
 
-For the exact catalogue layout, use **Open or save a project → Project JSON → Load project** to open a file from `examples/design_library` or the catalogue download. Those complete projects start at 35 × 50 inches, 21 columns and a 2 mm base gap. Set the suggested colour separately, since paper colour is not stored in project JSON; the app uses its fixed studio lighting.
+For the exact catalogue layout, use **Open or save a project → Project JSON → Load project** to open a file from `examples/design_library` or the catalogue download. Those complete projects start at 35 × 50 inches, 21 columns and a 2 mm base gap. Set the suggested colour separately, since paper colour is not stored in project JSON; the app starts with its studio lighting defaults.
 
 Every exact starting geometry passed overlap/contact, requested 0.5 mm ideal clearance and board-overhang checks. The catalogue records those results and project hashes in `catalogue.json`. Nets, tabs, sheet packing and physical material trials have not been checked for this collection; run **Cutting sheets** and **Physical calibration** for your chosen design. Geometry edits require fresh checks. The compositions interpret the references rather than recover their source equations; Square Drift uses closed pyramids on a flat board in place of photo 7's apparent open forms.
 
@@ -159,3 +159,12 @@ For square pyramids, pass `--base-shape square` to `new`, for example:
 ```
 
 Tests cover analytical geometry, random comparisons with an independent intersection oracle, expression limits, true-length nets, SVG scale and handedness, and Streamlit user flows. Physical cut-and-fold acceptance is a separate step. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the full roadmap.
+
+## Hosted Streamlit updates
+
+Deploy `JoshCarter99/vector-field-art`, branch `main`, entrypoint `app.py`.
+The entrypoint imports the `src/` directory from the current checkout, so an older
+installed package cannot hide source changes pushed to GitHub. Community Cloud
+normally updates automatically after a push. If the app remains stale, use
+**Manage app → Reboot app**, then refresh the browser. Check the deployment logs
+and GitHub repository/branch/entrypoint if it still differs from the repository.

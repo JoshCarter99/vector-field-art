@@ -83,7 +83,7 @@ export default function(component) {
     state.commitPick = () => {
         const pick = state.hoverPick, pending = state.pendingPick;
         if (!pending || !pick || state.dragged || !state.pickEnabled || state.disposed) return;
-        if (pick.hash !== pending.hash || Math.hypot(pick.x - pending.x, pick.y - pending.y) > 0.5) return;
+        if (pick.hash !== pending.hash || Math.hypot(pick.x - pending.x, pick.y - pending.y) > 5) return;
         state.pendingPick = null;
         state.setTriggerValue('pick', {piece_id: pick.id, project_hash: pick.hash});
     };
@@ -104,13 +104,13 @@ export default function(component) {
             state.position = state.pointer;
             state.pendingPick = null;
             state.dragged = event.button !== 0;
-            if (state.hoverPick && Math.hypot(state.hoverPick.x - event.clientX, state.hoverPick.y - event.clientY) > 0.5) {
+            if (state.hoverPick && Math.hypot(state.hoverPick.x - event.clientX, state.hoverPick.y - event.clientY) > 5) {
                 state.hoverPick = null;
             }
         }, true);
         for (const type of ['pointermove', 'mousemove']) chart.addEventListener(type, event => {
             state.position = {x: event.clientX, y: event.clientY};
-            if (state.hoverPick && Math.hypot(state.hoverPick.x - event.clientX, state.hoverPick.y - event.clientY) > 0.5) {
+            if (state.hoverPick && Math.hypot(state.hoverPick.x - event.clientX, state.hoverPick.y - event.clientY) > 5) {
                 state.hoverPick = null;
                 state.pendingPick = null;
             }
@@ -119,20 +119,43 @@ export default function(component) {
                 state.dragged = true;
             }
         }, true);
-        for (const type of ['pointerup', 'mouseup']) chart.addEventListener(type, event => {
-            if (!state.pointer || state.dragged || event.button !== 0) return;
-            state.pendingPick = {x: event.clientX, y: event.clientY, hash: state.renderedProjectHash};
+        // Plotly can capture the pointer or install a full-page drag cover.
+        // Release must be observed on the document, not just the chart.
+        const owner = chart.ownerDocument || chart;
+        state.releasePick = event => {
+            if (!state.pointer || event.button !== 0) return;
+            const start = state.pointer;
             state.pointer = null;
+            if (state.dragged || Math.hypot(event.clientX-start.x, event.clientY-start.y) > 5) {
+                state.pendingPick = null;
+                return;
+            }
+            state.pendingPick = {x: event.clientX, y: event.clientY, hash: state.renderedProjectHash};
             state.commitPick();
-        }, true);
+        };
+        state.trackDrag = event => {
+            if (state.pointer && event.buttons &&
+                Math.hypot(event.clientX-state.pointer.x, event.clientY-state.pointer.y) > 5) {
+                state.dragged = true;
+            }
+        };
+        for (const type of ['pointerup', 'mouseup']) owner.addEventListener(type, state.releasePick, true);
+        for (const type of ['pointermove', 'mousemove']) owner.addEventListener(type, state.trackDrag, true);
+        state.removeDocumentHandlers = () => {
+            for (const type of ['pointerup', 'mouseup']) owner.removeEventListener(type, state.releasePick, true);
+            for (const type of ['pointermove', 'mousemove']) owner.removeEventListener(type, state.trackDrag, true);
+        };
         const cancelPick = () => {
             state.pointer = null;
             state.pendingPick = null;
             state.hoverPick = null;
         };
         chart.addEventListener('pointercancel', cancelPick, true);
-        chart.addEventListener('pointerleave', cancelPick, true);
-        chart.addEventListener('mouseleave', cancelPick, true);
+        // A temporary Plotly drag cover can also cause pointerleave. Preserve
+        // a gesture already in progress; release/drag checks reject real drags.
+        const leave = () => { if (!state.pointer) cancelPick(); };
+        chart.addEventListener('pointerleave', leave, true);
+        chart.addEventListener('mouseleave', leave, true);
         state.mouseSelectionHandlers = true;
     }
 
@@ -160,7 +183,11 @@ export default function(component) {
             const index = data.figure.data.findIndex(t => t.meta?.vfa_selection);
             if (index >= 0 && chart.data?.[index]?.meta?.vfa_selection) {
                 const t = data.figure.data[index];
-                await plotly.restyle(chart, {x:[t.x], y:[t.y], z:[t.z], customdata:[t.customdata]}, [index]);
+                // A trace-only restyle can reuse Plotly's stale layout camera.
+                // Apply the live camera in the SAME update as the highlight.
+                await plotly.update(chart,
+                    {x:[t.x], y:[t.y], z:[t.z], customdata:[t.customdata]},
+                    liveCamera ? {'scene.camera': copy(liveCamera)} : {}, [index]);
                 state.renderedKey = renderKey;
                 return;
             }
@@ -238,6 +265,7 @@ export default function(component) {
             if (chart.isConnected || state.disposed) return;
             state.disposed = true;
             state.resize.disconnect();
+            state.removeDocumentHandlers?.();
             if (state.frame !== null) cancelAnimationFrame(state.frame);
             state.frame = null;
             state.queue.finally(() => plotly.purge(chart)).catch(() => {});

@@ -23,6 +23,7 @@ from vector_field_art.ui.selection import ensure_selection, select_from_plot, se
 from vector_field_art.unfolding import NET_ALGORITHM_VERSION, unfold_pyramid
 from vector_field_art.visualization import (
     COLOUR_PRESETS,
+    LIGHTING_PRESETS,
     Lighting,
     _piece_edges,
     artwork_figure,
@@ -67,6 +68,39 @@ def _prepare_selected_net() -> None:
 STUDIO_LIGHTING = Lighting(90.0, 78.0, 0.25, 1.0)
 
 
+LIGHTING_CHOICES = {"Studio default": STUDIO_LIGHTING, **LIGHTING_PRESETS}
+
+
+def _apply_lighting_preset() -> None:
+    light = LIGHTING_CHOICES[st.session_state["studio_light_preset"]]
+    for field in ("azimuth_deg", "elevation_deg", "ambient"):
+        st.session_state[f"studio_light_{field}"] = getattr(light, field)
+
+
+def _lighting_controls() -> Lighting:
+    if "studio_light_preset" not in st.session_state:
+        st.session_state["studio_light_preset"] = "Studio default"
+        _apply_lighting_preset()
+    st.selectbox(
+        "Lighting preset",
+        list(LIGHTING_CHOICES),
+        key="studio_light_preset",
+        on_change=_apply_lighting_preset,
+    )
+    with st.expander("Adjust light angle and contrast"):
+        azimuth = st.slider(
+            "Light direction (°)", -180.0, 180.0, step=1.0, key="studio_light_azimuth_deg"
+        )
+        elevation = st.slider(
+            "Angle above the board (°)", 0.0, 90.0, step=1.0, key="studio_light_elevation_deg"
+        )
+        ambient = st.slider("Fill light", 0.0, 1.0, step=0.01, key="studio_light_ambient")
+        st.caption(
+            "Main light strength is fixed at 1.0. Lighting stays fixed to the board as you orbit."
+        )
+    return Lighting(azimuth, elevation, ambient, 1.0)
+
+
 def _colour_controls() -> str:
     return st.color_picker(
         "Artwork colour",
@@ -78,7 +112,13 @@ def _colour_controls() -> str:
 
 @st.cache_data(max_entries=8, show_spinner=False)
 def _preview_base(
-    serialized: str, mode: str, view: str, colour: str, flagged: tuple[str, ...], solid_colour: str
+    serialized: str,
+    mode: str,
+    view: str,
+    colour: str,
+    flagged: tuple[str, ...],
+    solid_colour: str,
+    lighting: Lighting = STUDIO_LIGHTING,
 ) -> dict:
     figure = artwork_figure(
         _build(serialized),
@@ -86,7 +126,7 @@ def _preview_base(
         view,
         colour,
         set(flagged),
-        STUDIO_LIGHTING,
+        lighting,
         solid_colour=solid_colour,
     )
     return json.loads(figure.to_json())
@@ -353,7 +393,7 @@ def main() -> None:
         view = controls[1].selectbox("Camera", ["Perspective", "Top", "Front", "Side"])
         colour = controls[2].selectbox("Surface", ["Solid colour", "Height", "Lean"])
         solid_colour = _colour_controls()
-        lighting = STUDIO_LIGHTING
+        lighting = _lighting_controls()
         st.selectbox(
             "Selected piece",
             st.session_state["selection_piece_ids"],
@@ -368,7 +408,7 @@ def main() -> None:
             else set()
         )
         preview_figure = _preview_base(
-            serialized, mode, view, colour, tuple(sorted(flagged)), solid_colour
+            serialized, mode, view, colour, tuple(sorted(flagged)), solid_colour, lighting
         )
         preview_figure["data"].append(_piece_edges(selected_piece).to_plotly_json())
         artwork_preview(

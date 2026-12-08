@@ -156,10 +156,14 @@ def test_invalid_equation_surfaces_piece_ids_and_preserves_last_saved_design(app
     assert widget(app, "metric", "Maximum X offset").value == "0.0 mm"
 
 
-def test_fixed_lighting_and_single_ivory_colour_picker(app):
+def test_default_lighting_and_single_ivory_colour_picker(app):
     assert ui_module.STUDIO_LIGHTING == ui_module.Lighting(90, 78, 0.25, 1)
-    assert not any(w.label in {"Lighting preset", "Artwork colour"} for w in app.selectbox)
-    assert not app.slider
+    assert not any(w.label == "Artwork colour" for w in app.selectbox)
+    assert widget(app, "selectbox", "Lighting preset").value == "Studio default"
+    assert widget(app, "slider", "Light direction (°)").value == 90
+    assert widget(app, "slider", "Angle above the board (°)").value == 78
+    assert widget(app, "slider", "Fill light").value == 0.25
+    assert not any(w.label == "Main light strength" for w in app.slider)
     assert widget(app, "selectbox", "Display").options == ["Pyramids", "Vectors"]
     assert widget(app, "color_picker", "Artwork colour").value == "#d7d2c5"
     app.session_state["collision_result"] = ("existing-check", None, 0)
@@ -180,6 +184,13 @@ def test_fixed_lighting_and_single_ivory_colour_picker(app):
     widget(app, "selectbox", "Surface").select("Height").run()
     assert artwork_spec(app)["data"] != changed["data"]
     widget(app, "selectbox", "Surface").select("Solid colour").run()
+    assert artwork_spec(app) == changed
+    widget(app, "slider", "Light direction (°)").set_value(20.0).run()
+    assert artwork_spec(app)["data"] != changed["data"]
+    assert artwork_spec(app)["layout"] == changed["layout"]
+    widget(app, "selectbox", "Lighting preset").select("Upper left").run()
+    assert widget(app, "slider", "Light direction (°)").value == 135
+    widget(app, "selectbox", "Lighting preset").select("Studio default").run()
     assert artwork_spec(app) == changed
 
 
