@@ -156,107 +156,48 @@ def test_invalid_equation_surfaces_piece_ids_and_preserves_last_saved_design(app
     assert widget(app, "metric", "Maximum X offset").value == "0.0 mm"
 
 
-def test_lighting_changes_preview_without_changing_design_or_validation(app):
-    saved = app.session_state["project_json"]
-    widget(app, "button", "Check overlaps and clearance").click().run()
-    report_hash, report, _ = app.session_state["collision_result"]
+def test_fixed_lighting_and_single_ivory_colour_picker(app):
+    assert ui_module.STUDIO_LIGHTING == ui_module.Lighting(90, 78, 0.25, 1)
+    assert not any(w.label in {"Lighting preset", "Artwork colour"} for w in app.selectbox)
+    assert not app.slider
+    assert widget(app, "selectbox", "Display").options == ["Pyramids", "Vectors"]
+    assert widget(app, "color_picker", "Artwork colour").value == "#d7d2c5"
+    app.session_state["collision_result"] = ("existing-check", None, 0)
     original = artwork_spec(app)
     chart_id = artwork_chart(app).id
-    widget(app, "selectbox", "Lighting preset").select("Low side light").run()
+    saved = app.session_state["project_json"]
+    widget(app, "color_picker", "Artwork colour").set_value("#936a45").run()
     assert not app.exception
-    assert widget(app, "slider", "Light direction (°)").value == 180
-    assert widget(app, "slider", "Angle above the board (°)").value == 12
-    assert widget(app, "slider", "Fill light").value == 0.1
     changed = artwork_spec(app)
+    assert changed["data"][0]["facecolor"] != original["data"][0]["facecolor"]
+    assert changed["layout"] == original["layout"]
     assert artwork_chart(app).id == chart_id
-    assert changed["data"] != original["data"]
-    assert changed["layout"]["uirevision"] == original["layout"]["uirevision"]
-    widget(app, "slider", "Light direction (°)").set_value(-45.0).run()
-    assert not app.exception
     assert app.session_state["project_json"] == saved
-    assert app.session_state["collision_result"][0] == report_hash
-    assert app.session_state["collision_result"][1] == report
-    widget(app, "selectbox", "Lighting preset").select("Diffuse room").run()
-    assert not app.exception
-    assert widget(app, "slider", "Light direction (°)").value == 135
-    assert widget(app, "slider", "Fill light").value == 0.85
-
-
-def test_artwork_colours_preserve_geometry_checks_and_lighting_across_surface_modes(app):
-    assert widget(app, "selectbox", "Surface").value == "Solid colour"
-    assert widget(app, "selectbox", "Artwork colour").value == "Ivory"
-    assert widget(app, "color_picker", "Custom colour").disabled
-    assert widget(app, "color_picker", "Custom colour").value == "#3f6faf"
-    widget(app, "button", "Check overlaps and clearance").click().run()
-    widget(app, "selectbox", "Lighting preset").select("Upper right").run()
-    saved_project = app.session_state["project_json"]
-    saved_report = app.session_state["collision_result"]
-    saved_lighting = {element.label: element.value for element in app.slider}
-
-    def figure():
-        assert not app.exception
-        assert artwork_chart(app).id == chart_id
-        return artwork_spec(app)
-
-    def mesh_geometry(spec):
-        return {
-            trace["name"]: {axis: trace[axis] for axis in ("x", "y", "z", "i", "j", "k")}
-            for trace in spec["data"]
-            if trace["type"] == "mesh3d"
-        }
-
-    def face_colours(spec):
-        return {
-            trace["name"]: trace["facecolor"] for trace in spec["data"] if trace["type"] == "mesh3d"
-        }
-
-    chart_id = artwork_chart(app).id
-    original = figure()
-    widget(app, "selectbox", "Artwork colour").select("Blue").run()
-    blue = figure()
-    for name in ("Board", "Pyramids"):
-        assert face_colours(blue)[name] != face_colours(original)[name]
-    assert widget(app, "color_picker", "Custom colour").disabled
-
-    widget(app, "selectbox", "Artwork colour").select("Custom").run()
-    assert not widget(app, "color_picker", "Custom colour").disabled
-    widget(app, "color_picker", "Custom colour").set_value("#936a45").run()
-    custom = figure()
-    for name in ("Board", "Pyramids"):
-        assert face_colours(custom)[name] != face_colours(blue)[name]
-
+    assert app.session_state["collision_result"][0] == "existing-check"
+    for before, after in zip(original["data"], changed["data"]):
+        for axis in ("x", "y", "z"):
+            assert before[axis] == after[axis]
     widget(app, "selectbox", "Surface").select("Height").run()
-    height = figure()
-    assert face_colours(height)["Board"] == face_colours(custom)["Board"]
-    assert face_colours(height)["Pyramids"] != face_colours(custom)["Pyramids"]
-    assert widget(app, "color_picker", "Custom colour").value == "#936a45"
-
+    assert artwork_spec(app)["data"] != changed["data"]
     widget(app, "selectbox", "Surface").select("Solid colour").run()
-    restored = figure()
-    assert face_colours(restored) == face_colours(custom)
-    for spec in (blue, custom, height, restored):
-        assert mesh_geometry(spec) == mesh_geometry(original)
-        assert spec["layout"]["uirevision"] == original["layout"]["uirevision"]
-    assert app.session_state["project_json"] == saved_project
-    assert app.session_state["collision_result"] == saved_report
-    assert {element.label: element.value for element in app.slider} == saved_lighting
-    assert widget(app, "selectbox", "Lighting preset").value == "Upper right"
+    assert artwork_spec(app) == changed
 
 
-def test_camera_presets_and_new_geometry_deliberately_reset_the_view(app):
+def test_only_explicit_camera_choice_changes_view_revision(app):
     original = artwork_spec(app)
     chart_id = artwork_chart(app).id
     widget(app, "selectbox", "Camera").select("Top").run()
     top = artwork_spec(app)
     assert top["layout"]["uirevision"] != original["layout"]["uirevision"]
-    assert top["layout"]["scene"]["camera"]["eye"] == {"x": 0, "y": 0, "z": 2.2}
     widget(app, "selectbox", "Camera").select("Perspective").run()
-    perspective = artwork_spec(app)
-    assert perspective["layout"]["scene"]["camera"] == original["layout"]["scene"]["camera"]
     widget(app, "number_input", "Pyramids across a full row").set_value(10)
     widget(app, "button", "Generate artwork").click().run()
+    assert artwork_spec(app)["layout"]["uirevision"] == original["layout"]["uirevision"]
+    widget(app, "selectbox", "Field preset").select("Eddy Garden").run()
+    widget(app, "button", "Use field preset").click().run()
+    widget(app, "selectbox", "Display").select("Vectors").run()
     assert not app.exception
-    assert artwork_spec(app)["layout"]["uirevision"] != perspective["layout"]["uirevision"]
+    assert artwork_spec(app)["layout"]["uirevision"] == original["layout"]["uirevision"]
     assert artwork_chart(app).id == chart_id
 
 

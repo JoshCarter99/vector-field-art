@@ -33,7 +33,7 @@ def project(shape="square"):
 def test_pick_ids_match_faces_even_when_flagged_mesh_is_split(shape):
     art = build_artwork(project(shape))
     target = art.pyramids[-1]
-    fig = artwork_figure(art, mode="Overlay", flagged_ids={target.id}, selected_id=target.id)
+    fig = artwork_figure(art, mode="Pyramids", flagged_ids={target.id}, selected_id=target.id)
     for trace in fig.data:
         if trace.type == "mesh3d" and trace.name != "Board":
             for index, (a, b, c) in enumerate(zip(trace.i, trace.j, trace.k)):
@@ -47,7 +47,7 @@ def test_pick_ids_match_faces_even_when_flagged_mesh_is_split(shape):
     edges = next(t for t in fig.data if t.name == "Selected piece")
     assert set(edges.customdata) == {target.id, None}
     assert len(edges.x) == len(target.edges) * 3
-    vector = next(t for t in fig.data if t.name == "Vectors")
+    vector = next(t for t in artwork_figure(art, mode="Vectors").data if t.name == "Vectors")
     for i, piece in enumerate(art.pyramids):
         assert list(vector.customdata[i * 9 : (i + 1) * 9]) == [piece.id, piece.id, None] * 3
     map_trace = next(t for t in assembly_figure(art).data if t.meta)
@@ -89,7 +89,7 @@ def widget(app, kind, label):
     return next(w for w in getattr(app, kind) if w.label == label)
 
 
-def test_selectors_link_inspector_and_hide_previous_piece_download():
+def test_selectors_link_inspector_and_hide_previous_piece_download(monkeypatch):
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "src/vector_field_art/ui/app.py"), default_timeout=60
     )
@@ -100,6 +100,15 @@ def test_selectors_link_inspector_and_hide_previous_piece_download():
     chart = app.get("bidi_component")[0].proto
     chart_id = chart.id
     revision = json.loads(chart.json or chart.mixed.json)["figure"]["layout"]["uirevision"]
+    # Neither map nor 3D mesh should be reconstructed during selection changes.
+    from vector_field_art.ui import app as app_ui
+    from vector_field_art.ui import assembly as assembly_ui
+
+    def unexpected_rebuild(*args, **kwargs):
+        raise AssertionError("Selection rebuilt unchanged geometry")
+
+    monkeypatch.setattr(app_ui, "artwork_figure", unexpected_rebuild)
+    monkeypatch.setattr(assembly_ui, "assembly_figure", unexpected_rebuild)
     widget(app, "selectbox", "Selected piece").select("R002-C002").run()
     assert not app.exception
     assert widget(app, "selectbox", "Find piece by ID").value == "R002-C002"
@@ -123,3 +132,11 @@ def test_selectors_link_inspector_and_hide_previous_piece_download():
     chart = app.get("bidi_component")[0].proto
     assert chart.id == chart_id
     assert json.loads(chart.json or chart.mixed.json)["figure"]["layout"]["uirevision"] == revision
+
+    # The cached map and freshly added outline must stay JSON objects, not
+    # fall back to a string when a trace contains NumPy data.
+    assembly = app.get("bidi_component")[-1].proto
+    figure = json.loads(assembly.json or assembly.mixed.json)["figure"]
+    assert figure["data"][-1]["name"] == "R002-C001"
+    expected = build_artwork(project()).pyramids[2].base_vertices[:, :2]
+    np.testing.assert_allclose(figure["data"][-1]["x"], [*expected[:, 0], expected[0, 0]])

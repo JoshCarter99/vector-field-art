@@ -21,6 +21,11 @@ const copy = value => JSON.parse(JSON.stringify(value));
 export default function(component) {
     const {parentElement, data} = component;
     const chart = parentElement.querySelector('.vfa-artwork-plot');
+    // Plotly's scroll zoom can update the GL camera without a relayout event.
+    // Read its live camera before react can replace it; retain the public-layout
+    // fallback for renderers without the GL scene accessor.
+    const readCamera = () => chart?._fullLayout?.scene?._scene?.getCamera?.()
+        ?? chart?.layout?.scene?.camera;
     const status = parentElement.querySelector('.vfa-artwork-status');
     if (!chart || !data || !data.figure) return;
     const measure = () => {
@@ -136,6 +141,10 @@ export default function(component) {
     const generation = ++state.generation;
     chart.style.height = `${data.figure.layout?.height || 660}px`;
     const renderKey = JSON.stringify([data.figure, data.config, data.project_hash]);
+    const baseKey = JSON.stringify([
+        {...data.figure, data: data.figure.data.filter(t => !t.meta?.vfa_selection)},
+        data.config, data.project_hash
+    ]);
 
     // Serialise renders and skip superseded work. Plotly.react mutates its
     // inputs, so each update receives its own copy of the incoming figure.
@@ -145,6 +154,17 @@ export default function(component) {
         // without changing its figure. Repeating react would redraw WebGL and
         // can feed back into the component's layout notifications.
         if (state.renderedKey === renderKey) return;
+        const liveCamera = readCamera();
+        if (liveCamera) state.camera = copy(liveCamera);
+        if (state.baseKey === baseKey) {
+            const index = data.figure.data.findIndex(t => t.meta?.vfa_selection);
+            if (index >= 0 && chart.data?.[index]?.meta?.vfa_selection) {
+                const t = data.figure.data[index];
+                await plotly.restyle(chart, {x:[t.x], y:[t.y], z:[t.z], customdata:[t.customdata]}, [index]);
+                state.renderedKey = renderKey;
+                return;
+            }
+        }
         const figure = copy(data.figure);
         figure.layout = figure.layout || {};
         const size = measure();
@@ -154,12 +174,30 @@ export default function(component) {
             figure.layout.scene?.uirevision ?? figure.layout.uirevision ?? null
         );
         if (figure.layout.scene && state.revision === revision && state.camera) {
-            figure.layout.scene.camera = copy(state.camera);
+            const camera = copy(state.camera);
+            const old = state.sceneFrame, next = figure.layout.scene;
+            if (old && next.aspectratio) {
+                for (const part of ['eye', 'center']) {
+                    const point = camera[part] || {x:0, y:0, z:0};
+                    camera[part] = {...point};
+                    for (const axis of ['x','y','z']) {
+                        const before = old[axis+'axis']?.range, after = next[axis+'axis']?.range;
+                        if (!before || !after) continue;
+                        const f0 = old.aspectratio[axis]/(before[1]-before[0]);
+                        const f1 = next.aspectratio[axis]/(after[1]-after[0]);
+                        camera[part][axis] = (point[axis] || 0)*f1/f0
+                            + ((before[0]+before[1])-(after[0]+after[1]))*0.5*f1;
+                    }
+                }
+            }
+            figure.layout.scene.camera = camera;
         }
         await plotly.react(chart, figure.data || [], figure.layout,
             {...data.config, responsive: false});
         if (state.disposed) return;
         state.renderedKey = renderKey;
+        state.baseKey = baseKey;
+        state.sceneFrame = figure.layout.scene ? copy(figure.layout.scene) : null;
         state.plotSize = size.width > 0 && size.height > 0 ? size : null;
         state.revision = revision;
         if (state.renderedProjectHash !== data.project_hash) {
@@ -167,7 +205,8 @@ export default function(component) {
             state.pendingPick = null;
         }
         state.renderedProjectHash = data.project_hash;
-        state.camera = chart.layout?.scene?.camera ? copy(chart.layout.scene.camera) : null;
+        const renderedCamera = readCamera();
+        state.camera = renderedCamera ? copy(renderedCamera) : null;
         chart.removeListener('plotly_relayout', state.rememberCamera);
         chart.removeListener('plotly_relayouting', state.rememberCamera);
         chart.on('plotly_relayout', state.rememberCamera);
@@ -229,7 +268,7 @@ def _component() -> Any:
 
 
 def artwork_preview(
-    figure: go.Figure,
+    figure: go.Figure | dict,
     *,
     key: str = "artwork_preview",
     project_hash: str | None = None,
@@ -242,15 +281,16 @@ def artwork_preview(
         if on_pick is not None and value is not None:
             on_pick(value.get("pick"))
 
+    spec = json.loads(figure.to_json()) if isinstance(figure, go.Figure) else figure
     _component()(
         key=key,
         on_pick_change=picked,
         data={
-            "figure": json.loads(figure.to_json()),
+            "figure": spec,
             "config": {"responsive": True, "displaylogo": False},
             "project_hash": project_hash,
             "pick_enabled": on_pick is not None,
         },
         width="stretch",
-        height=int(figure.layout.height or 660),
+        height=int(spec.get("layout", {}).get("height", 660)),
     )

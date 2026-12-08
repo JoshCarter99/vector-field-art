@@ -53,7 +53,7 @@ def test_js_clicks_drags_and_camera_lifecycle():
     script = (
         r"""
 const assert = require('node:assert/strict');
-const rendered = [], triggers = [], dom = {}, events = {}, frames = new Map();
+const restyled = [], rendered = [], triggers = [], dom = {}, events = {}, frames = new Map();
 let observeCount = 0, disconnectCount = 0, resizeCount = 0, purgeCount = 0, nextFrame = 0;
 let observer;
 const chart = {isConnected: true, style: {}, clientWidth: 800, clientHeight: 660,
@@ -81,6 +81,10 @@ global.window = {Plotly: {
       el.data = data; el.layout = layout; rendered.push(layout);
       // Simulate replacing the event emitter during a hot update.
       for (const name of Object.keys(events)) delete events[name];
+    },
+    restyle: async (el, update, indices) => {
+      restyled.push(indices);
+      for (const key of Object.keys(update)) el.data[indices[0]][key] = update[key][0];
     },
     purge: () => {purgeCount++;},
     relayout: async (el, size) => {
@@ -159,6 +163,33 @@ const parentElement = {querySelector: name => name.includes('plot') ? chart : st
   render(appearance);
   await chart.__vfaPreview.queue;
   assert.equal(rendered.at(-1).scene.camera.eye.x, 7);
+  // Wheel zoom may only reach the GL camera, without either relayout event.
+  let glCamera = {eye:{x:3,y:-2,z:1},center:{x:.2,y:.1,z:0},up:{x:0,y:0,z:1}};
+  chart._fullLayout = {scene:{_scene:{getCamera:() => glCamera}}};
+  const zoomed = payload('a', 'project-a');
+  zoomed.data.figure.data = [{color:'ivory'}];
+  render(zoomed); await chart.__vfaPreview.queue;
+  assert.deepEqual(rendered.at(-1).scene.camera, glCamera);
+  delete chart._fullLayout;
+  const selection = payload('a', 'project-a');
+  selection.data.figure.data = [{type:'mesh3d'}, {meta:{vfa_selection:true}, x:[1],y:[2],z:[3],customdata:['one']}];
+  render(selection); await chart.__vfaPreview.queue;
+  const fullRenders = rendered.length;
+  selection.data.figure.data[1].x = [9];
+  render(selection); await chart.__vfaPreview.queue;
+  assert.equal(rendered.length, fullRenders);
+  assert.deepEqual(restyled.at(-1), [1]);
+  assert.deepEqual(chart.data[1].x, [9]);
+  const frame = payload('a', 'project-a');
+  Object.assign(frame.data.figure.layout.scene, {aspectratio:{x:1,y:1,z:1},
+    xaxis:{range:[-100,100]},yaxis:{range:[-100,100]},zaxis:{range:[-100,100]}});
+  render(frame); await chart.__vfaPreview.queue;
+  const oldEye = chart.layout.scene.camera.eye.x;
+  const changed = JSON.parse(JSON.stringify(frame.data));
+  changed.project_hash = 'changed-geometry';
+  for (const axis of ['x','y','z']) changed.figure.layout.scene[axis+'axis'].range = [-200,200];
+  render({parentElement,setTriggerValue:send,data:changed}); await chart.__vfaPreview.queue;
+  assert.ok(Math.abs(chart.layout.scene.camera.eye.x - oldEye/2) < 1e-10);
   render(payload('b', 'project-b'));
   await chart.__vfaPreview.queue;
   assert.equal(rendered.at(-1).scene.camera.eye.x, 1);

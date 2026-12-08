@@ -238,7 +238,7 @@ def _piece_edges(piece: Pyramid) -> go.Scatter3d:
         mode="lines",
         line={"color": "#dd941c", "width": 6},
         customdata=[piece.id if x is not None else None for x in coords[0]],
-        meta={"vfa_selectable": True},
+        meta={"vfa_selectable": True, "vfa_selection": True},
         hovertemplate="%{customdata}<extra>Selected piece</extra>",
         name="Selected piece",
         showlegend=False,
@@ -321,7 +321,7 @@ def artwork_figure(
             name="Board",
         )
     )
-    if mode in ("Pyramids", "Overlay"):
+    if mode == "Pyramids":
         bad = flagged_ids or set()
         normal = [p for p in artwork.pyramids if p.id not in bad]
         flagged = [p for p in artwork.pyramids if p.id in bad]
@@ -343,7 +343,7 @@ def artwork_figure(
             )
         if bounds is not None:
             figure.add_trace(_colourbar(artwork, colour, bounds))
-    if mode in ("Vectors", "Overlay"):
+    if mode == "Vectors":
         figure.add_trace(_arrows(artwork.pyramids))
     if selected_id is not None:
         selected = next((p for p in artwork.pyramids if p.id == selected_id), None)
@@ -401,7 +401,7 @@ def artwork_figure(
                 "zeroline": False,
             },
         },
-        uirevision=f"{project.geometry_hash()}-{view}",
+        uirevision=f"artwork-{view}",
     )
     return figure
 

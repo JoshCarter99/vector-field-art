@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import streamlit as st
 
 from vector_field_art.assembly import (
@@ -10,6 +12,7 @@ from vector_field_art.assembly import (
     assembly_figure,
     assembly_map_svg,
     assembly_records,
+    assembly_selection_trace,
     export_registration_tile_svg,
     registration_tiles,
 )
@@ -20,6 +23,17 @@ from vector_field_art.models import Artwork
 from vector_field_art.packing import SheetSettings, layout_fingerprint
 from vector_field_art.ui.artwork_preview import artwork_preview
 from vector_field_art.ui.selection import select_from_plot, select_from_widget
+
+
+@st.cache_data(max_entries=8, show_spinner=False)
+def _map_assets(_artwork, project_hash: str, _layout, fingerprint: str | None, show_ids: bool):
+    """Selection cannot change the map, piece list or placement downloads."""
+    return (
+        assembly_records(_artwork, _layout),
+        json.loads(assembly_figure(_artwork, _layout, show_ids=show_ids).to_json()),
+        assembly_map_svg(_artwork, _layout),
+        assembly_csv(_artwork, _layout),
+    )
 
 
 @st.cache_data(max_entries=8, show_spinner=False)
@@ -69,7 +83,14 @@ def assembly_panel(artwork: Artwork) -> None:
         "This is the front view: row 1 is at the bottom, columns increase left to right."
     )
     layout = _current_layout(artwork)
-    records = assembly_records(artwork, layout)
+    show_ids = st.checkbox("Show every piece ID on map", value=len(artwork.pyramids) <= 150)
+    records, figure, map_svg, piece_csv = _map_assets(
+        artwork,
+        artwork.project.geometry_hash(),
+        layout,
+        layout_fingerprint(layout) if layout else None,
+        show_ids,
+    )
     by_id = {row["id"]: row for row in records}
     if layout is None:
         st.info(
@@ -95,9 +116,13 @@ def assembly_panel(artwork: Artwork) -> None:
         f"Relief {selected['height_mm']:.2f} mm · Tip offset X {selected['dx_mm']:+.2f}, Y {selected['dy_mm']:+.2f} mm. "
         "Centre coordinates are measured from the board's bottom-left."
     )
-    show_ids = st.checkbox("Show every piece ID on map", value=len(records) <= 150)
+    piece = next(p for p in artwork.pyramids if p.id == selected_id)
+    figure["data"].append(assembly_selection_trace(piece).to_plotly_json())
+    if not show_ids:
+        centres = next(t for t in figure["data"] if t.get("meta", {}).get("vfa_selectable"))
+        centres["text"] = [p.id if p.id == selected_id else "" for p in artwork.pyramids]
     artwork_preview(
-        assembly_figure(artwork, layout, selected_id, show_ids=show_ids),
+        figure,
         key="linked_assembly_preview",
         project_hash=artwork.project.geometry_hash(),
         on_pick=lambda payload: select_from_plot(st.session_state, payload),
@@ -111,12 +136,12 @@ def assembly_panel(artwork: Artwork) -> None:
     columns = st.columns(2)
     columns[0].download_button(
         "Download assembly map SVG",
-        assembly_map_svg(artwork, layout),
+        map_svg,
         "assembly_map.svg",
         "image/svg+xml",
     )
     columns[1].download_button(
-        "Download assembly piece list", assembly_csv(artwork, layout), "assembly.csv", "text/csv"
+        "Download assembly piece list", piece_csv, "assembly.csv", "text/csv"
     )
     with st.expander("Piece coordinates and cutting sheets"):
         st.dataframe(records, hide_index=True, width="stretch")

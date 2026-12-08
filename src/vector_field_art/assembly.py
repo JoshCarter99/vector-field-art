@@ -118,6 +118,22 @@ def _sheet_numbers(artwork: Artwork, layout: SheetLayout | None) -> dict[str, in
     return {p.piece_id: p.sheet_index + 1 for p in layout.placements}
 
 
+def assembly_selection_trace(piece: Pyramid) -> go.Scatter:
+    """The only geometry that changes when selecting an assembly piece."""
+    polygon = np.vstack((piece.base_vertices[:, :2], piece.base_vertices[0, :2]))
+    return go.Scatter(
+        x=polygon[:, 0].tolist(),
+        y=polygon[:, 1].tolist(),
+        mode="lines",
+        fill="toself",
+        fillcolor="rgba(221,148,28,0.18)",
+        line={"color": "#dd941c", "width": 3},
+        name=piece.id,
+        hoverinfo="skip",
+        showlegend=False,
+    )
+
+
 def assembly_figure(
     artwork: Artwork,
     layout: SheetLayout | None = None,
@@ -183,20 +199,7 @@ def assembly_figure(
     )
     if selected_id is not None:
         piece = next(p for p in artwork.pyramids if p.id == selected_id)
-        polygon = np.vstack((piece.base_vertices[:, :2], piece.base_vertices[0, :2]))
-        figure.add_trace(
-            go.Scatter(
-                x=polygon[:, 0],
-                y=polygon[:, 1],
-                mode="lines",
-                fill="toself",
-                fillcolor="rgba(221,148,28,0.18)",
-                line={"color": "#dd941c", "width": 3},
-                name=selected_id,
-                hoverinfo="skip",
-                showlegend=False,
-            )
-        )
+        figure.add_trace(assembly_selection_trace(piece))
     width, height = artwork.project.board_width_mm, artwork.project.board_height_mm
     figure.add_shape(
         type="rect", x0=0, y0=0, x1=width, y1=height, line={"color": "#26362f", "width": 1}

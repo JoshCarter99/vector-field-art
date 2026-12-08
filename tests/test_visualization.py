@@ -23,7 +23,7 @@ def test_preview_mesh_indices_and_vectors_match_each_base_shape(base_shape, side
     flagged = {art.pyramids[1].id}
     figure = artwork_figure(
         art,
-        mode="Overlay",
+        mode="Pyramids",
         colour=surface,
         flagged_ids=flagged,
         lighting=LIGHTING_PRESETS["Upper right"],
@@ -45,7 +45,7 @@ def test_preview_mesh_indices_and_vectors_match_each_base_shape(base_shape, side
             start = index * len(piece.triangles)
             expected = np.asarray(piece.triangles) + index * len(piece.vertices)
             np.testing.assert_array_equal(triangles[start : start + len(expected)], expected)
-    arrows = traces["Vectors"]
+    arrows = next(t for t in artwork_figure(art, mode="Vectors").data if t.name == "Vectors")
     endpoints = np.column_stack((arrows.x, arrows.y, arrows.z))
     for index, piece in enumerate(art.pyramids):
         np.testing.assert_allclose(endpoints[index * 9 + 1].astype(float), piece.apex)

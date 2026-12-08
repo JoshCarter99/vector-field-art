@@ -23,8 +23,8 @@ from vector_field_art.ui.selection import ensure_selection, select_from_plot, se
 from vector_field_art.unfolding import NET_ALGORITHM_VERSION, unfold_pyramid
 from vector_field_art.visualization import (
     COLOUR_PRESETS,
-    LIGHTING_PRESETS,
     Lighting,
+    _piece_edges,
     artwork_figure,
     net_figure,
     piece_figure,
@@ -64,74 +64,32 @@ def _prepare_selected_net() -> None:
     )
 
 
-def _apply_lighting_preset() -> None:
-    settings = LIGHTING_PRESETS[st.session_state["lighting_preset"]]
-    for field in ("azimuth_deg", "elevation_deg", "ambient", "diffuse"):
-        st.session_state[f"light_{field}"] = getattr(settings, field)
+STUDIO_LIGHTING = Lighting(90.0, 78.0, 0.25, 1.0)
 
 
 def _colour_controls() -> str:
-    controls = st.columns(2)
-    preset = controls[0].selectbox(
+    return st.color_picker(
         "Artwork colour",
-        [*COLOUR_PRESETS, "Custom"],
-        key="artwork_colour_preset",
-        help="Paper colour for the pyramids and backing board. Height and Lean views replace the pyramid colours with a measurement scale.",
+        value=COLOUR_PRESETS["Ivory"],
+        key="studio_paper_colour",
+        help="Paper colour for the pyramids and backing board.",
     )
-    custom = controls[1].color_picker(
-        "Custom colour",
-        value=COLOUR_PRESETS["Blue"],
-        key="custom_artwork_colour",
-        disabled=preset != "Custom",
-        help="Choose Custom under Artwork colour, then pick a colour or enter a hex code.",
-    )
-    return custom if preset == "Custom" else COLOUR_PRESETS[preset]
 
 
-def _lighting_controls() -> Lighting:
-    if "lighting_preset" not in st.session_state:
-        st.session_state["lighting_preset"] = "Soft studio"
-        _apply_lighting_preset()
-    st.selectbox(
-        "Lighting preset",
-        list(LIGHTING_PRESETS),
-        key="lighting_preset",
-        on_change=_apply_lighting_preset,
+@st.cache_data(max_entries=8, show_spinner=False)
+def _preview_base(
+    serialized: str, mode: str, view: str, colour: str, flagged: tuple[str, ...], solid_colour: str
+) -> dict:
+    figure = artwork_figure(
+        _build(serialized),
+        mode,
+        view,
+        colour,
+        set(flagged),
+        STUDIO_LIGHTING,
+        solid_colour=solid_colour,
     )
-    with st.expander("Adjust light angle and contrast"):
-        angles = st.columns(2)
-        azimuth = angles[0].slider(
-            "Light direction (°)",
-            -180.0,
-            180.0,
-            step=5.0,
-            key="light_azimuth_deg",
-            help="In Top view: 0° is light from the right, 90° from the top, ±180° from the left and −90° from the bottom.",
-        )
-        elevation = angles[1].slider(
-            "Angle above the board (°)",
-            0.0,
-            90.0,
-            step=1.0,
-            key="light_elevation_deg",
-            help="0° skims across the board; 90° shines straight at it.",
-        )
-        strength = st.columns(2)
-        ambient = strength[0].slider(
-            "Fill light",
-            0.0,
-            1.0,
-            step=0.01,
-            key="light_ambient",
-            help="Brightens faces turned away from the main light. Increase for softer contrast.",
-        )
-        diffuse = strength[1].slider(
-            "Main light strength", 0.0, 1.0, step=0.01, key="light_diffuse"
-        )
-        st.caption(
-            "Directions stay fixed to the board as you orbit. These are preview settings; they do not change the design. Cast shadows between pyramids are not simulated."
-        )
-    return Lighting(azimuth, elevation, ambient, diffuse)
+    return json.loads(figure.to_json())
 
 
 def _editor() -> Project | None:
@@ -391,11 +349,11 @@ def main() -> None:
     report = stored[1] if stored and stored[0] == project.geometry_hash() else None
     with design_tab:
         controls = st.columns([1, 1, 1])
-        mode = controls[0].selectbox("Display", ["Pyramids", "Vectors", "Overlay"])
+        mode = controls[0].selectbox("Display", ["Pyramids", "Vectors"])
         view = controls[1].selectbox("Camera", ["Perspective", "Top", "Front", "Side"])
         colour = controls[2].selectbox("Surface", ["Solid colour", "Height", "Lean"])
         solid_colour = _colour_controls()
-        lighting = _lighting_controls()
+        lighting = STUDIO_LIGHTING
         st.selectbox(
             "Selected piece",
             st.session_state["selection_piece_ids"],
@@ -409,17 +367,12 @@ def main() -> None:
             if report
             else set()
         )
+        preview_figure = _preview_base(
+            serialized, mode, view, colour, tuple(sorted(flagged)), solid_colour
+        )
+        preview_figure["data"].append(_piece_edges(selected_piece).to_plotly_json())
         artwork_preview(
-            artwork_figure(
-                artwork,
-                mode,
-                view,
-                colour,
-                flagged,
-                lighting,
-                solid_colour=solid_colour,
-                selected_id=selected_id,
-            ),
+            preview_figure,
             key="linked_artwork_preview",
             project_hash=project.geometry_hash(),
             on_pick=lambda payload: select_from_plot(st.session_state, payload),
