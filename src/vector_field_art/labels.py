@@ -18,7 +18,7 @@ from shapely.ops import unary_union
 
 from .unfolding import Net
 
-LABEL_ALGORITHM_VERSION = "2-wrap-clearance"
+LABEL_ALGORITHM_VERSION = "3-mounting-base"
 
 
 class LabelSettings(BaseModel):
@@ -166,13 +166,15 @@ def stroke_text(text: str, height_mm: float) -> tuple[np.ndarray, ...]:
     return tuple(paths)
 
 
-def _base_wraps(net: Net, base: np.ndarray, indices: list[int]) -> list[Polygon]:
-    """Reflect exterior tabs into the developed base, matching source corners."""
-    wraps = []
+def folded_base_tabs(net: Net) -> dict[str, Polygon]:
+    """Project wraps and dry supports onto the panel in its unfolded orientation."""
+    base = net.faces["base"]
+    indices = list(net.metadata["face_vertex_indices"]["base"])
+    wraps = {}
     for seam, points in net.tabs.items():
-        if not seam.startswith("base_"):
+        if not seam.startswith(("base_", "support_")):
             continue
-        side = int(seam[5:])
+        side = int(net.metadata["tab_hosts"][seam][5:])
         host = net.faces[f"side_{side}"]
         start, end = host[1:]
         target = base[indices.index(side)]
@@ -183,7 +185,7 @@ def _base_wraps(net: Net, base: np.ndarray, indices: list[int]) -> list[Polygon]
         if np.dot(base.mean(axis=0) - target, normal) < 0:
             normal *= -1
         local = (points - start) @ np.array([direction, [direction[1], -direction[0]]]).T
-        wraps.append(Polygon(target + local @ np.array([along, normal])))
+        wraps[seam] = Polygon(target + local @ np.array([along, normal]))
     return wraps
 
 
@@ -217,13 +219,16 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
         vertex = base[indices.index(0)]
     except (KeyError, TypeError, IndexError, ValueError) as error:
         raise ValueError(f"{piece_id}: cannot place a label: {error}.") from error
-    safe = polygon.buffer(-(settings.clearance_mm + settings.pen_width_mm / 2))
+    panel = Polygon(net.material_faces["base"])
+    safe = panel.buffer(-(settings.clearance_mm + settings.pen_width_mm / 2))
     if safe.is_empty or not safe.covers(polygon.centroid):
         raise ValueError(f"{piece_id}: base is too small for a label at the requested clearance.")
 
     # The underside is also the glue surface. Keep ink off the footprints
     # of the external wraps, including a little space for glue squeeze-out.
-    wraps = unary_union(_base_wraps(net, base, indices))
+    wraps = unary_union(
+        [p for name, p in folded_base_tabs(net).items() if name.startswith("base_")]
+    )
     if not wraps.is_empty:
         safe = safe.difference(wraps.buffer(0.5 + settings.pen_width_mm / 2))
     height = settings.height_mm
@@ -240,6 +245,38 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
     radius = float(np.linalg.norm(direction))
     direction /= radius
     tangent = np.array([-direction[1], direction[0]])
+    if net.metadata.get("base_style") == "mounting":
+        # Keep the ID in the exposed sector along the hinge. Orient the type
+        # to its edge without reflecting the lettering on the scored side.
+        hinge = net.metadata["base_hinge_side"]
+        a, b = base[hinge], base[(hinge + 1) % len(base)]
+        mid = (a + b) / 2
+        inward = (centre - mid) / np.linalg.norm(centre - mid)
+        rotation = np.array([[inward[1], -inward[0]], inward])
+        text_origin = mid + (settings.clearance_mm + settings.pen_width_mm / 2 + 0.05) * inward
+        paths = tuple(
+            (path - [text_midpoint[0], lower[1]]) @ rotation + text_origin for path in text_paths
+        )
+        # The centre cross is a pen mark, never a perforation.
+        cross = tuple(centre + np.array([-0.4, 0.4])[:, None] * axis for axis in rotation)
+        ink_lines = unary_union([LineString(path) for path in paths + cross])
+        if safe.buffer(1e-8).covers(ink_lines):
+            for fraction in (0.35, 0.25, 0.45, 0.20, 0.15):
+                origin = centre - fraction * (centre - mid)
+                tip = origin + 0.5 * height * direction
+                shoulder = origin - 0.5 * height * direction
+                chevron = np.array(
+                    [shoulder + 0.45 * height * tangent, tip, shoulder - 0.45 * height * tangent]
+                )
+                marker = LineString(chevron)
+                if (
+                    safe.covers(marker)
+                    and marker.distance(ink_lines) >= settings.pen_width_mm + 0.5
+                ):
+                    return NetLabel(piece_id, paths + cross + (chevron,), lines, height)
+        raise ValueError(
+            f"{piece_id}: pen marks do not fit in the space beside the base hinge. Choose smaller lettering, larger bases or classic short tabs, or turn off pen labels."
+        )
     ray = safe.intersection(LineString([centre, vertex]))
     if ray.geom_type == "MultiLineString":
         ray = next(
@@ -275,7 +312,7 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
                 ink = unary_union([LineString(path) for path in paths]).buffer(
                     settings.pen_width_mm / 2
                 )
-                if not polygon.buffer(-settings.clearance_mm).buffer(1e-8).covers(ink):
+                if not panel.buffer(-settings.clearance_mm).buffer(1e-8).covers(ink):
                     continue
                 return NetLabel(piece_id, paths, lines, height)
     raise ValueError(

@@ -64,6 +64,23 @@ def tip_summary(net: Net) -> str:
     )
 
 
+def base_summary(net: Net) -> str:
+    data = net.metadata
+    count = sum(name.startswith("support_") for name in net.tabs)
+    clearance = data["tab_edge_clearance_mm"]
+    if data["base_style"] == "mounting":
+        detail = (
+            f"Pointed mounting tabs · {data['mounting_area_mm2']:.0f} mm² of wrap area. "
+            f"The seam body leaves at least {clearance:g} mm of clearance. "
+            "The tapers reach the base corners."
+        )
+    else:
+        detail = f"Classic tabs leave at least {clearance:g} mm from other receiving edges except at the tapered tip."
+    return (
+        f"{detail} {count} dry supports · {data['base_inset_mm']:.2f} mm inset on free panel edges."
+    )
+
+
 def folding_steps(net: Net) -> str:
     alignment = "aligning the cut rim" if net.metadata["tip_trim_mm"] else "aligning the tip"
     anchor = (
@@ -72,6 +89,13 @@ def folding_steps(net: Net) -> str:
         if net.metadata["split_anchor"]
         else "This edge is too short for support ears. Lower the base and glue the opposite tab over its underside first. "
     )
+    if net.metadata["side_supports"]:
+        anchor = (
+            "Fold all four small ears inward without glue, two opposite the hinge and one on each neighbouring side of the hinge. "
+            "Lower the panel onto them. Glue the middle wrap opposite the hinge first. "
+        )
+    if net.metadata["base_style"] == "mounting":
+        anchor += "Aim the points towards the centre and keep them in one layer. Alternate sides as you glue. "
     return (
         f"Pre-crease and dry-fit. Glue the tapered tab inside the shortest seam, {alignment} first. "
         + anchor
@@ -124,7 +148,7 @@ def calibration_zip(
 <h1>Cut and fold sample · {safe_id}</h1><p class="note">Calibration sample only. Physical fit, stock thickness, glue access and assembly have not yet been verified. This package is not a production release of the whole artwork.</p>
 <p>Artwork: {artwork.project.board_width_mm:g} × {artwork.project.board_height_mm:g} mm.
 Input reference: <code>{artwork.project.geometry_hash()}</code>.</p>
-<p>Folded tabs leave at least <strong>{net.metadata["tab_edge_clearance_mm"]:g} mm</strong> from other receiving edges except at the tapered tip. The shortest seam is {net.metadata["apex_seam_length_mm"]:.2f} mm. {tip_summary(net)}</p>
+<p>{base_summary(net)} The shortest seam is {net.metadata["apex_seam_length_mm"]:.2f} mm. {tip_summary(net)}</p>
 <p>{interference_status} Sheet thickness, folding motion and glue access still need a physical test.</p>
 <p>{sizing_label} tab sizing: target depth <strong>{net.metadata["requested_tab_width_mm"]:.2f} mm</strong>; minimum usable depth <strong>{net.metadata["minimum_tab_width_mm"]:.2f} mm</strong>. Actual peak depths: {min(depths.values()):.2f}–{max(depths.values()):.2f} mm.</p>
 <p>Each glue tab contains a rectangular glue area against its fold at least {net.metadata["minimum_tab_width_mm"]:g} mm deep and {2 * net.metadata["minimum_tab_width_mm"]:g} mm long.</p>

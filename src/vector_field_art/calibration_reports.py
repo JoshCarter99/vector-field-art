@@ -15,7 +15,7 @@ from .calibration import (
     make_sample,
 )
 from .models import Artwork
-from .reports import calibration_zip, cricut_steps, folding_steps, tip_summary
+from .reports import base_summary, calibration_zip, cricut_steps, folding_steps, tip_summary
 from .unfolding import Net
 
 _DIMENSIONS = {
@@ -128,14 +128,14 @@ extra margin: {sample.margin_mm:g} mm. Check that your actual cardstock covers t
 <li>These instructions assume front scoring. If testing another setup, check handedness
 and lettering on scrap first. Mirroring reverses pen lettering too.</li></ol>
 <h2>3. Cut, dry-fit and glue one sample</h2>
-<p>{tip_summary(net)}</p>
+<p>{tip_summary(net)} {base_summary(net)}</p>
 <p>Peel the mat away from the cardstock to reduce curling. Keep the scored side outside.
 {folding_steps(net)} Check the base, seam and tip after the adhesive cures.</p>
 <p>Expected tab depths: {sample.tab_min_depth_mm:.3f}–{sample.tab_max_depth_mm:.3f} mm.
 Ideal folded lean: {sample.lean_deg:.2f}° from the board normal. Sheet thickness and
 folding behaviour may cause differences from these ideal dimensions.</p>
 <h2>4. Measure and record what happened</h2>
-<p>All readings below are in millimetres. Measure the base polygon edge between its
+<p>All readings below are in millimetres. Measure the base polygon edge opposite the hinge between its
 corners, excluding tabs. Relief height is the perpendicular distance from the base plane
 to {tip_target} Optional tip offsets require the intended board
 orientation: from base centre, positive X is right and positive Y is up on the board.</p>

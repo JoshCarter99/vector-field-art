@@ -24,7 +24,7 @@ _AREA_TOL = 1e-7
 _UNION_GRID = 1e-8
 # Bump when geometry or validation rules change; the UI includes this in its
 # net cache key so an older algorithm's result cannot survive a code upgrade.
-NET_ALGORITHM_VERSION = "4-independent-tip-controls"
+NET_ALGORITHM_VERSION = "5-mounting-base"
 
 
 class UnfoldingError(ValueError):
@@ -52,7 +52,26 @@ class Net:
 
     @property
     def material_faces(self) -> dict[str, np.ndarray]:
-        return _trim_faces(self.faces, self.metadata.get("tip_trim_mm", 0.0))
+        faces = _trim_faces(self.faces, self.metadata.get("tip_trim_mm", 0.0))
+        if inset := self.metadata.get("base_inset_mm"):
+            faces = dict(
+                faces, base=inset_panel(faces["base"], self.metadata["base_hinge_side"], inset)
+            )
+        return faces
+
+
+def inset_panel(base: np.ndarray, hinge: int, inset: float) -> np.ndarray:
+    """Intersect neighbouring parallel offsets, preserving the hinge line."""
+    if not inset:
+        return base
+    edges = np.roll(base, -1, axis=0) - base
+    normals = np.column_stack((-edges[:, 1], edges[:, 0]))
+    normals *= np.sign(_signed_area(base)) / np.linalg.norm(edges, axis=1)[:, None]
+    offsets = np.full(len(base), float(inset))
+    offsets[hinge] = 0
+    return base + np.array(
+        [np.linalg.solve(normals[[i - 1, i]], offsets[[i - 1, i]]) for i in range(len(base))]
+    )
 
 
 def _trim_faces(faces: dict[str, np.ndarray], trim: float) -> dict[str, np.ndarray]:
@@ -125,20 +144,31 @@ def _signed_area(points: np.ndarray) -> float:
     )
 
 
-def _joined_polygon(polygons: list[Polygon]) -> Polygon | None:
+def _joined_polygon(
+    polygons: list[Polygon], expected_length: float | None = None
+) -> Polygon | None:
     # Snap only the derived cut boundary, not the true face/hinge coordinates.
+    def usable(joined: Polygon) -> bool:
+        return (
+            isinstance(joined, Polygon)
+            and joined.is_valid
+            and not joined.interiors
+            and (expected_length is None or abs(joined.length - expected_length) < 1e-5)
+        )
+
     joined = union_all(polygons, grid_size=_UNION_GRID)
-    if isinstance(joined, Polygon) and joined.is_valid and not joined.interiors:
+    if usable(joined):
         return joined
     # Rounding a rotated seam and its short hinge independently can create
     # a microscopic slit. Insert coincident hinge vertices before retrying.
-    vertices = MultiPoint(np.vstack([np.asarray(p.exterior.coords[:-1]) for p in polygons]))
-    joined = union_all(
-        [snap(p, vertices, _LENGTH_TOL / 10) for p in polygons], grid_size=_UNION_GRID
+    rounded = [set_precision(p, _UNION_GRID) for p in polygons]
+    vertices = MultiPoint(
+        np.unique(np.vstack([np.asarray(p.exterior.coords[:-1]) for p in rounded]), axis=0)
     )
-    if not isinstance(joined, Polygon) or not joined.is_valid or joined.interiors:
-        return None
-    return joined
+    joined = union_all(
+        [snap(p, vertices, _LENGTH_TOL / 10) for p in rounded], grid_size=_UNION_GRID
+    )
+    return joined if usable(joined) else None
 
 
 def _receiver_region(
@@ -208,6 +238,7 @@ def _tab_options(
     receiver_name: str,
     receiver_region: _Receiver,
     tip_setback_mm: float | None = None,
+    reach_base: bool = False,
 ) -> list[_Tab]:
     delta = end - start
     length = float(np.linalg.norm(delta))
@@ -272,6 +303,11 @@ def _tab_options(
             local = np.asarray(
                 MultiPoint(np.vstack((local, [tip_x, 0.0]))).convex_hull.exterior.coords[:-1]
             )
+            if reach_base:
+                corner = length if np.linalg.norm(start) < _LENGTH_TOL else 0.0
+                local = np.asarray(
+                    MultiPoint(np.vstack((local, [corner, 0.0]))).convex_hull.exterior.coords[:-1]
+                )
         hinge_x = local[np.abs(local[:, 1]) < _LENGTH_TOL, 0]
         points = start + np.outer(local[:, 0], direction) + np.outer(local[:, 1], outward)
         left, right = start + hinge_x.min() * direction, start + hinge_x.max() * direction
@@ -304,6 +340,121 @@ def _tab_options(
             )
         )
     return choices
+
+
+def _only_shared_corners(a: Polygon, b: Polygon, corners: np.ndarray) -> bool:
+    """Allow meeting at a common fold endpoint, never a shared cut or area."""
+    if a.distance(b) > _LENGTH_TOL:
+        return True
+    contact = a.intersection(b, grid_size=_UNION_GRID)
+    return (
+        contact.area <= _AREA_TOL
+        and contact.length <= _LENGTH_TOL
+        and all(
+            np.linalg.norm(corners - np.array(point.coords[0]), axis=1).min() <= _LENGTH_TOL
+            for point in getattr(contact, "geoms", [contact])
+            if not point.is_empty
+        )
+    )
+
+
+def _mounting_tabs(
+    faces: dict[str, np.ndarray],
+    vertices: np.ndarray,
+    hinge: int,
+    minimum: float,
+    inset: float,
+    panels: list[Polygon],
+    seam_options: list[_Tab],
+    seam: int,
+) -> dict[str, _Tab] | None:
+    """Divide a regular base into sectors. Only their outer vertices may meet.
+
+    Two stops flank the opposite wrap. On each hinge neighbour, put a
+    single stop at its far end (the 90-degree corner on a hexagon).
+    """
+    n = len(faces)
+    base = vertices[:-1, :2]
+    centre = base.mean(axis=0)
+    corners = np.vstack([f[1:] for f in faces.values()])
+    core = union_all(panels, grid_size=_UNION_GRID)
+    wraps: dict[str, _Tab] = {}
+    folded: list[Polygon] = []
+    for i in range(n):
+        if i == hinge:
+            continue
+        j = (i + 1) % n
+        host = f"side_{i}"
+        start, end = faces[host][1:]
+        length = float(np.linalg.norm(end - start))
+        along = (end - start) / length
+        basis = np.array([along, [along[1], -along[0]]])
+        # Stop just short of the common centre so tips cannot stack up.
+        apothem = float(np.linalg.norm((base[i] + base[j]) / 2 - centre))
+        depth = apothem - 1.3
+        slope = length / (2 * apothem)
+        if depth < minimum + inset:
+            return None
+        # Ease the mitre away from its neighbour within the first 2 mm.
+        shoulder = min(depth / 2, 2.0)
+        bevel = slope * shoulder + 0.45
+        sector = Polygon(
+            [
+                (0, 0),
+                (length, 0),
+                (length - bevel, shoulder),
+                (length / 2, depth),
+                (bevel, shoulder),
+            ]
+        )
+        slot = 0.6
+        ear = min(5.5, (length - 2 * minimum - 2 * slot) / 2)
+        lo, hi = 0.0, length
+        parts = []
+        if ear >= 2.1 + slope * (2 + inset) + 0.45 and depth >= 4:
+            position = (i - hinge) % n
+            # Keep the paired stops symmetric. Small bases use intact wraps.
+            if position in (n // 2, n - 1):
+                name = "support_left" if position == n // 2 else "support_near_left"
+                parts.append((name, 0.0, ear, min(4.0, depth)))
+                lo = ear + slot
+            if position in (n // 2, 1):
+                name = "support_right" if position == n // 2 else "support_near_right"
+                parts.append((name, length - ear, length, min(4.0, depth)))
+                hi = length - ear - slot
+        parts.append((f"base_{i}", lo, hi, depth))
+        for key, left, right, height in parts:
+            clipped = sector.intersection(box(left, 0, right, height))
+            patch = 2.0 if key.startswith("support_") else minimum
+            required = patch if key.startswith("support_") else 2 * minimum
+            section = clipped.intersection(
+                LineString([(left, patch + inset), (right, patch + inset)])
+            )
+            if section.length < required - _LENGTH_TOL or not isinstance(clipped, Polygon):
+                return None
+            local = np.asarray(clipped.exterior.coords[:-1])
+            points = start + local @ basis
+            poly = Polygon(points)
+            edge = (base[j] - base[i]) / length
+            landing = Polygon(base[i] + local @ np.array([edge, [-edge[1], edge[0]]]))
+            if not Polygon(base).buffer(_LENGTH_TOL).covers(landing):
+                return None
+            if any(not _only_shared_corners(landing, p, base) for p in folded):
+                return None
+            if any(not _only_shared_corners(poly, t.polygon, corners) for t in wraps.values()):
+                return None
+            ends = (start + left * along, start + right * along)
+            contact = poly.intersection(core, grid_size=_UNION_GRID)
+            if not contact.difference(LineString(ends).buffer(_LENGTH_TOL)).is_empty:
+                return None
+            folded.append(landing)
+            wraps[key] = _Tab(points, poly, ends, float(local[:, 1].max()), host, "base", landing)
+    for tongue in seam_options:
+        if not _only_shared_corners(tongue.polygon, panels[-1], corners):
+            continue
+        if all(_only_shared_corners(tongue.polygon, t.polygon, corners) for t in wraps.values()):
+            return {**wraps, f"apex_{seam}": tongue}
+    return None
 
 
 def _split_anchor(
@@ -458,6 +609,8 @@ def unfold_pyramid(
     tip_setback_mm: float = 0.0,
     score_setback_mm: float = 0.75,
     tip_trim_mm: float = 0.0,
+    base_style: str = "classic",
+    base_inset_mm: float = 0.0,
 ) -> Net:
     """Return a nonoverlapping square or hexagonal pyramid net with glue tabs.
 
@@ -469,8 +622,9 @@ def unfold_pyramid(
     ``min_tab_width_mm`` deep and twice that long.
     The lateral tab has a tapered extension into the receiving-edge
     clearance near the apex. Base tabs wrap onto the outside of the base.
-    Two optional small support ears sit inside it and do not need glue.
-    All final tab placements must stay separate, even on the same face.
+    Classic wraps can fit two dry supports. Pointed mounting wraps
+    can fit four and may share base vertices, with no material overlap.
+    The inset moves the free edges of the physical base panel only.
     Tab, wheel and cut distances are measured along an edge from the
     original apex. Neither the tab nor the wheel can extend past the cut.
     """
@@ -491,6 +645,11 @@ def unfold_pyramid(
         raise UnfoldingError("Score setback must be between 0 and 5 mm.")
     if not np.isfinite(tip_trim_mm) or not 0 <= tip_trim_mm <= 2:
         raise UnfoldingError("Physical tip trim must be between 0 and 2 mm.")
+    if base_style not in ("classic", "mounting"):
+        raise UnfoldingError("Unknown base tab style.")
+    if not np.isfinite(base_inset_mm) or not 0 <= base_inset_mm <= 0.6:
+        raise UnfoldingError("Base panel inset must be between 0 and 0.6 mm.")
+    mounting = base_style == "mounting"
     tab_start = max(tip_trim_mm, tip_setback_mm)
     score_start = max(tip_trim_mm, score_setback_mm)
     vertices = np.asarray(pyramid.vertices, dtype=float)
@@ -575,6 +734,7 @@ def unfold_pyramid(
                 tab_edge_clearance_mm,
             ),
             tab_start,
+            reach_base=mounting,
         ) + _tab_options(
             last_name,
             last,
@@ -592,8 +752,9 @@ def unfold_pyramid(
                 tab_edge_clearance_mm,
             ),
             tab_start,
+            reach_base=mounting,
         )
-        for side in range(side_count):
+        for side in range(0 if mounting else side_count):
             name = f"side_{side}"
             side_face = side_faces[name]
             fan_options[f"base_{side}"] = _tab_options(
@@ -635,8 +796,9 @@ def unfold_pyramid(
             unfolded_base[attached_side] = start
             unfolded_base[(attached_side + 1) % side_count] = end
             faces = {**side_faces, "base": unfolded_base}
+            panel_points = inset_panel(unfolded_base, attached_side, base_inset_mm)
             polygons = [Polygon(points) for points in material_sides.values()] + [
-                Polygon(unfolded_base)
+                Polygon(panel_points)
             ]
             if any(
                 a.intersection(b, grid_size=_UNION_GRID).area > _AREA_TOL
@@ -649,55 +811,81 @@ def unfold_pyramid(
             # The fan is fixed. Only the hinged panel changes and can
             # obstruct an otherwise valid tab in this layout.
             panel = polygons[-1]
-            options = {
-                name: [tab for tab in candidates if tab.polygon.distance(panel) > _LENGTH_TOL]
-                for name, candidates in fan_options.items()
-                if name != f"base_{attached_side}"
-            }
-            tabs = _choose_tabs(options, polygons)
-            if tabs is None:
-                continue
             opposite = (attached_side + side_count // 2) % side_count
-            anchor = f"base_{opposite}"
-            split = _split_anchor(
-                tabs[anchor],
-                faces[f"side_{opposite}"][1],
-                _receiver_region(
+            if mounting:
+                tabs: dict[str, _Tab] | None = _mounting_tabs(
+                    side_faces,
                     vertices,
-                    opposite,
-                    (opposite + 1) % side_count,
-                    list(range(side_count)),
-                    tab_edge_clearance_mm,
-                ),
-                min_tab_width_mm,
-            )
-            if split:
-                candidate = {
-                    **tabs,
-                    anchor: split[0],
-                    "support_left": split[1],
-                    "support_right": split[2],
+                    attached_side,
+                    min_tab_width_mm,
+                    base_inset_mm,
+                    polygons,
+                    fan_options[f"apex_{seam}"],
+                    seam,
+                )
+                if tabs is None:
+                    continue
+            else:
+                options = {
+                    name: [tab for tab in candidates if tab.polygon.distance(panel) > _LENGTH_TOL]
+                    for name, candidates in fan_options.items()
+                    if name != f"base_{attached_side}"
                 }
-                if (
-                    _joined_polygon(polygons + [tab.polygon for tab in candidate.values()])
-                    is not None
-                ):
-                    tabs = candidate
-            complete = _joined_polygon(polygons + [tab.polygon for tab in tabs.values()])
+                tabs = _choose_tabs(options, polygons)
+                if tabs is None:
+                    continue
+                anchor = f"base_{opposite}"
+                split = _split_anchor(
+                    tabs[anchor],
+                    faces[f"side_{opposite}"][1],
+                    _receiver_region(
+                        vertices,
+                        opposite,
+                        (opposite + 1) % side_count,
+                        list(range(side_count)),
+                        tab_edge_clearance_mm,
+                    ),
+                    min_tab_width_mm,
+                )
+                if split:
+                    candidate = {
+                        **tabs,
+                        anchor: split[0],
+                        "support_left": split[1],
+                        "support_right": split[2],
+                    }
+                    if (
+                        _joined_polygon(polygons + [tab.polygon for tab in candidate.values()])
+                        is not None
+                    ):
+                        tabs = candidate
+            # A microscopic slit along a partial hinge can leave a valid
+            # polygon but cut through the fold twice. Check the perimeter.
+            panel_hinge = (
+                panel_points[attached_side].copy(),
+                panel_points[(attached_side + 1) % side_count].copy(),
+            )
+            perimeter = (
+                fan.length
+                + panel.length
+                - 2 * float(np.linalg.norm(panel_hinge[1] - panel_hinge[0]))
+                + sum(tab.polygon.length - 2 * tab.hinge_length for tab in tabs.values())
+            )
+            complete = _joined_polygon(polygons + [tab.polygon for tab in tabs.values()], perimeter)
             if complete is None:
                 continue
             bounds = complete.bounds
             width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
             glue_tabs = [tab for name, tab in tabs.items() if not name.startswith("support_")]
             rank = (
-                float(len(tabs) > side_count),
+                float(len(tabs) - side_count),
                 *_tab_quality(glue_tabs),
                 -round(width * height, 6),
             )
             if best_rank is not None and rank <= best_rank:
                 continue
             scores = [_radial_score(np.zeros(2), p, score_start) for p in fan_points[1:-1]]
-            scores.append((start.copy(), end.copy()))
+            scores.append(panel_hinge)
             scores.extend(
                 _radial_score(*tab.hinge, score_start) if name.startswith("apex_") else tab.hinge
                 for name, tab in tabs.items()
@@ -731,10 +919,18 @@ def unfold_pyramid(
                     "tab_start_mm": tab_start,
                     "fan_score_start_mm": score_start,
                     "seam_score_start_mm": max(tab_start, score_start),
-                    "tab_edge_clearance_scope": "except_shared_hinges_and_apex_taper",
+                    "tab_edge_clearance_scope": "side_seam_body"
+                    if mounting
+                    else "except_shared_hinges_and_apex_taper",
                     "base_closure": "external_wrap",
                     "base_anchor_side": opposite,
-                    "split_anchor": len(tabs) > side_count,
+                    "split_anchor": "support_left" in tabs,
+                    "side_supports": "support_near_left" in tabs,
+                    "base_style": base_style,
+                    "base_inset_mm": base_inset_mm,
+                    "mounting_area_mm2": sum(
+                        t.polygon.area for k, t in tabs.items() if k.startswith("base_")
+                    ),
                     "requested_tab_width_mm": tab_width_mm,
                     "tab_sizing": sizing,
                     "minimum_tab_width_mm": min_tab_width_mm,

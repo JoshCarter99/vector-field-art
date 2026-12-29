@@ -227,6 +227,7 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     widget(app, "number_input", "Tip tab setback (mm)").set_value(0.2)
     widget(app, "number_input", "Score setback (mm)").set_value(0.8)
     widget(app, "number_input", "Physical tip trim (mm)").set_value(0.4)
+    widget(app, "number_input", "Base panel inset (mm)").set_value(0.15)
     widget(app, "selectbox", "Tab sizing").select("Manual")
     widget(app, "number_input", "Manual target tab depth (mm)").set_value(8.0)
     widget(app, "number_input", "Minimum usable tab depth (mm)").set_value(3.0)
@@ -243,6 +244,8 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     assert saved["tip_setback_mm"] == 0.2
     assert saved["score_setback_mm"] == 0.8
     assert saved["tip_trim_mm"] == 0.4
+    assert saved["base_style"] == "mounting"
+    assert saved["base_inset_mm"] == 0.15
     assert (saved["tab_sizing"], saved["tab_width_mm"], saved["min_tab_width_mm"]) == (
         "manual",
         8,

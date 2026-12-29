@@ -271,6 +271,8 @@ def make_sample(
         dx, dy = rim[:, :2].mean(axis=0)
         height = float(rim[:, 2].max())
     depths = glue_depths(net).values()
+    panel = net.material_faces["base"]
+    opposite = net.metadata["base_anchor_side"]
     return SampleSnapshot(
         project_hash=artwork.project.geometry_hash(),
         net_fingerprint=fingerprint,
@@ -279,7 +281,7 @@ def make_sample(
         base_shape=artwork.project.base_shape,
         import_width_mm=metadata["drawing_width_mm"],
         import_height_mm=metadata["drawing_height_mm"],
-        base_edge_mm=float(np.linalg.norm(piece.base_vertices[1] - piece.base_vertices[0])),
+        base_edge_mm=float(np.linalg.norm(panel[(opposite + 1) % len(panel)] - panel[opposite])),
         height_mm=height,
         dx_mm=dx,
         dy_mm=dy,

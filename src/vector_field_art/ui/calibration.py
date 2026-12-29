@@ -29,7 +29,7 @@ from vector_field_art.calibration_reports import (
     guided_calibration_zip,
 )
 from vector_field_art.models import Artwork
-from vector_field_art.reports import cricut_steps, folding_steps, tip_summary
+from vector_field_art.reports import base_summary, cricut_steps, folding_steps, tip_summary
 from vector_field_art.svg_export import export_net_svg
 from vector_field_art.unfolding import NET_ALGORITHM_VERSION, Net
 from vector_field_art.visualization import net_figure
@@ -268,9 +268,10 @@ def _prepare(artwork: Artwork, book: CalibrationBook, build_net: NetBuilder) -> 
         )
         st.write(cricut_steps(artwork.project.draw_sample_ids))
         st.write(
-            "Before folding, measure a complete base edge between its corners. Keep the scored side outside."
+            "Before folding, measure the base edge opposite the hinge between its corners. Keep the scored side outside."
         )
         st.caption(tip_summary(net))
+        st.caption(base_summary(net))
         st.write(folding_steps(net))
         if book.material.mirrored or book.material.score_side == "Back":
             st.warning(

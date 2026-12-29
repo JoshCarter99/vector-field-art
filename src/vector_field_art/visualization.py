@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 import plotly.graph_objects as go
 
-from .labels import LabelSettings, make_net_label
+from .labels import LabelSettings, folded_base_tabs, make_net_label
 from .models import Artwork, Pyramid
 from .unfolding import Net
 
@@ -403,6 +403,53 @@ def artwork_figure(
             },
         },
         uirevision=f"artwork-{view}",
+    )
+    return figure
+
+
+def folded_base_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
+    """Scored side of the assembled base with internal stops shown through the panel."""
+    figure = go.Figure()
+    panel = net.material_faces["base"]
+
+    def trace(
+        points: np.ndarray, name: str, color: str, fill: str | None = None, dashed: bool = False
+    ) -> None:
+        figure.add_trace(
+            go.Scatter(
+                x=points[:, 0],
+                y=points[:, 1],
+                mode="lines",
+                name=name,
+                hoverinfo="name",
+                line=dict(color=color, width=2, dash="dash" if dashed else "solid"),
+                fill="toself" if fill else "none",
+                fillcolor=fill,
+                showlegend=False,
+            )
+        )
+
+    trace(np.vstack([panel, panel[0]]), "Base panel", "#aaa99d", "#ecebe3")
+    for key, polygon in folded_base_tabs(net).items():
+        points = np.asarray(polygon.exterior.coords)
+        if key.startswith("support_"):
+            trace(points, "Dry support inside", "#b47702", dashed=True)
+        else:
+            trace(points, f"Mounting wrap · {polygon.area:.0f} mm²", "#39775a", "#afcfbb")
+    hinge = net.metadata["base_hinge_side"]
+    trace(panel[[hinge, (hinge + 1) % len(panel)]], "Base hinge", "#296aba")
+    label = make_net_label(net, LabelSettings(enabled=draw_ids))
+    if label:
+        trace(
+            np.vstack([np.vstack((path, [np.nan, np.nan])) for path in label.paths]),
+            label.piece_id,
+            "#172f38",
+        )
+    figure.update_layout(
+        height=420,
+        margin=dict(t=8, b=8, l=8, r=8),
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False, scaleanchor="x", scaleratio=1),
     )
     return figure
 

@@ -14,6 +14,7 @@ from vector_field_art.geometry import build_artwork, piece_records
 from vector_field_art.models import MM_PER_INCH, Project
 from vector_field_art.presets import FIELD_PRESETS
 from vector_field_art.reports import (
+    base_summary,
     calibration_zip,
     cricut_steps,
     folding_steps,
@@ -34,6 +35,7 @@ from vector_field_art.visualization import (
     Lighting,
     _piece_edges,
     artwork_figure,
+    folded_base_figure,
     net_figure,
     piece_figure,
 )
@@ -58,6 +60,8 @@ def _net(serialized: str, index: int, algorithm_version: str = NET_ALGORITHM_VER
         tip_setback_mm=artwork.project.tip_setback_mm,
         score_setback_mm=artwork.project.score_setback_mm,
         tip_trim_mm=artwork.project.tip_trim_mm,
+        base_style=artwork.project.base_style,
+        base_inset_mm=artwork.project.base_inset_mm,
     )
 
 
@@ -144,7 +148,7 @@ def _preview_base(
 
 def _editor() -> Project | None:
     if "project_json" not in st.session_state:
-        _use_project(Project())
+        _use_project(Project(base_style="mounting"))
     project = Project.model_validate_json(st.session_state["project_json"])
     version = st.session_state["editor_version"]
     with st.sidebar:
@@ -308,7 +312,26 @@ def _editor() -> Project | None:
                     max_value=20.0,
                     value=project.tab_edge_clearance_mm,
                     step=0.5,
-                    help="Clearance from other receiving edges, except at the tapered tip of the side seam.",
+                    help="Clearance around the main seam glue patch and classic wraps. Pointed wraps and seam tapers can reach the corners.",
+                )
+                st.markdown("**Base closure**")
+                base_style = st.selectbox(
+                    "Base tabs",
+                    ["mounting", "classic"],
+                    index=0 if project.base_style == "mounting" else 1,
+                    format_func=lambda style: (
+                        "Pointed mounting tabs" if style == "mounting" else "Classic short tabs"
+                    ),
+                    help="Pointed wraps reach the corners and aim towards the centre. Tab depth and edge clearance settings apply to the side seam. Small bases may fit fewer dry supports.",
+                )
+                inset = st.number_input(
+                    "Base panel inset (mm)",
+                    min_value=0.0,
+                    max_value=0.6,
+                    step=0.05,
+                    value=project.base_inset_mm,
+                    format="%.2f",
+                    help="Move each free edge of the base panel inward. Keep the hinge line and the outer pyramid dimensions fixed. Try 0.15 mm if the panel bows during a dry fit.",
                 )
                 st.markdown("**Pyramid tip**")
                 st.caption(
@@ -378,6 +401,8 @@ def _editor() -> Project | None:
                     "tip_setback_mm": tip_setback,
                     "score_setback_mm": score_setback,
                     "tip_trim_mm": tip_trim,
+                    "base_style": base_style,
+                    "base_inset_mm": inset,
                     "draw_sample_ids": draw_ids,
                     "allow_overhang": overhang,
                 }
@@ -604,9 +629,16 @@ def main() -> None:
                     f"Net bounds {net.metadata['width_mm']:.2f} × {net.metadata['height_mm']:.2f} mm · Green = glue tabs · Gold = dry supports · Blue = score lines"
                 )
                 st.caption(
-                    f"Tabs leave at least {net.metadata['tab_edge_clearance_mm']:g} mm from other receiving edges except at the tapered tip. "
+                    f"{base_summary(net)} "
                     f"Shortest seam {net.metadata['apex_seam_length_mm']:.2f} mm."
                 )
+                with st.expander("Folded underside"):
+                    st.plotly_chart(
+                        folded_base_figure(net, draw_ids=project.draw_sample_ids), width="stretch"
+                    )
+                    st.caption(
+                        "Green wraps form the mounting surface. Dashed gold outlines show the dry supports hidden behind the panel. The blue line is the hinge."
+                    )
                 st.markdown("**Fold with the scored side facing out**")
                 st.write(folding_steps(net))
                 if (
