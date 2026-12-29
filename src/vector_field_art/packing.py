@@ -16,8 +16,8 @@ from typing import Iterable
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from shapely import union_all
 from shapely.geometry import LineString, Polygon, box
-from shapely.ops import unary_union
 
 from .unfolding import Net
 
@@ -119,7 +119,7 @@ def _net_errors(net: Net) -> list[str]:
         if not polygon.buffer(_TOLERANCE_MM).covers(part):
             errors.append(f"{name} extends outside its cut outline")
     if parts and not errors:
-        joined = unary_union(parts)
+        joined = union_all(parts, grid_size=1e-8)
         area_tolerance = max(1e-6, polygon.area * 1e-8)
         if polygon.symmetric_difference(joined).area > area_tolerance:
             errors.append("cut outline does not match the union of the faces and tabs")

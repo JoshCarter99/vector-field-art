@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
+from .labels import LabelSettings, make_net_label
 from .unfolding import Net
 
 _SVG_NS = "http://www.w3.org/2000/svg"
@@ -26,13 +27,15 @@ def export_net_svg(
     sheet_width_mm: float = 292.1,
     sheet_height_mm: float = 596.9,
     margin_mm: float = 3.0,
+    *,
+    draw_ids: bool = True,
 ) -> str:
     """Export one CUT outline and open SCORE paths at 1:1 millimetre scale.
 
     Sheet dimensions describe *usable* area, not the nominal mat. The default
     is Maker 4's 11.5 x 23.5 inch cut area. A quarter turn is allowed to fit;
     shrinking and automatic mirroring are not. Assign Score to the SCORE
-    layer in Design Space and Attach both layers after import. Layer names
+    layer, Pen to DRAW if present and Attach all layers after import. Layer names
     alone cannot instruct the machine to score.
     """
     values = [sheet_width_mm, sheet_height_mm, margin_mm]
@@ -82,6 +85,8 @@ def export_net_svg(
     def q(name: str) -> str:
         return f"{{{_SVG_NS}}}{name}"
 
+    settings = LabelSettings(enabled=draw_ids)
+    label = make_net_label(net, settings)
     root = ET.Element(
         q("svg"),
         {
@@ -94,7 +99,7 @@ def export_net_svg(
     ET.SubElement(root, q("title")).text = f"Calibration pyramid {net.metadata['piece_id']}"
     ET.SubElement(root, q("desc")).text = (
         "Single-pyramid calibration net, 1:1 millimetres. CUT: Basic Cut. "
-        "SCORE: manually assign Score, then Attach both layers in Cricut Design Space. "
+        "Assign SCORE to Score and any green DRAW paths to Pen. Attach all layers in Design Space. "
         "Verify imported cut bounding dimensions from metadata; Design Space may ignore "
         "empty page margins. No mirroring has been applied. Physical assembly must be tested."
     )
@@ -107,6 +112,13 @@ def export_net_svg(
             **{
                 key: net.metadata[key]
                 for key in (
+                    "apex_seam_vertex",
+                    "apex_seam_length_mm",
+                    "tip_setback_mm",
+                    "tab_edge_clearance_scope",
+                    "base_closure",
+                    "base_anchor_side",
+                    "split_anchor",
                     "tab_sizing",
                     "requested_tab_width_mm",
                     "minimum_tab_width_mm",
@@ -135,7 +147,10 @@ def export_net_svg(
             "svg_coordinates": "y_down; converted from the y_up preview to preserve its viewed shape",
             "scale": 1.0,
             "variant": net.metadata["variant"],
-            "operations": {"CUT": "Basic Cut", "SCORE": "Score"},
+            "operations": {"CUT": "Basic Cut", "SCORE": "Score"}
+            | ({"DRAW": "Pen"} if label else {}),
+            "label_settings": settings.model_dump(),
+            "orientation_corner": 0 if label else None,
         },
         sort_keys=True,
     )
@@ -169,4 +184,23 @@ def export_net_svg(
             "stroke-width": "0.15",
         },
     )
+    if label is not None:
+        draw = ET.SubElement(root, q("g"), {"id": "DRAW"})
+        ET.SubElement(
+            draw,
+            q("path"),
+            {
+                "id": "piece-label",
+                "data-piece-id": label.piece_id,
+                "data-orientation-vertex": "0",
+                "d": " ".join(
+                    "M " + " L ".join(point(p) for p in transform(path)) for path in label.paths
+                ),
+                "fill": "none",
+                "stroke": "#008000",
+                "stroke-width": _number(settings.pen_width_mm),
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+            },
+        )
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")

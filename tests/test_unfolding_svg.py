@@ -10,7 +10,9 @@ import pytest
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
-from vector_field_art.models import Pyramid
+from vector_field_art.fabrication import validate_net_geometry
+from vector_field_art.labels import LabelSettings, make_net_label
+from vector_field_art.models import Project, Pyramid
 from vector_field_art.svg_export import SheetFitError, export_net_svg
 from vector_field_art.unfolding import UnfoldingError, unfold_pyramid
 
@@ -41,13 +43,14 @@ def test_faces_preserve_every_source_distance_and_full_base(apex, side_count):
 @pytest.mark.parametrize("side_count", [4, 6])
 def test_faces_tabs_and_cut_outline_are_consistent(side_count):
     net = unfold_pyramid(pyramid(side_count=side_count))
-    assert len(net.tabs) == side_count  # 1 open lateral seam + remaining base seams
-    assert len(net.score_segments) == 2 * side_count  # face hinges + tab hinges
+    supports = {"support_left", "support_right"} if net.metadata["split_anchor"] else set()
+    assert len(net.tabs) == side_count + len(supports)
+    assert len(net.score_segments) == 2 * side_count + len(supports)  # face hinges + tab hinges
     expected_seams = {
         f"base_{i}" for i in range(side_count) if i != net.metadata["base_hinge_side"]
     }
     expected_seams.add(f"apex_{net.metadata['apex_seam_vertex']}")
-    assert set(net.tabs) == expected_seams
+    assert set(net.tabs) == expected_seams | supports
     assert min(net.metadata["tab_widths_mm"].values()) >= 1.5
     pieces = [Polygon(p) for p in [*net.faces.values(), *net.tabs.values()]]
     for a, b in combinations(pieces, 2):
@@ -103,13 +106,21 @@ def test_tabs_fit_their_receiving_faces_after_folding(side_count, apex, clearanc
             if {vertex_id, receiver_ids[next_edge]} == seam_ids:
                 continue
             receiver_edge = LineString([destination_points[edge], destination_points[next_edge]])
-            assert flat_tab.distance(receiver_edge) >= clearance - 1e-6
+            body = flat_tab
+            if seam.startswith("apex_") and side_count in {vertex_id, receiver_ids[next_edge]}:
+                dist = np.linalg.norm(points, axis=1)
+                assert dist.min() == pytest.approx(0.15)
+                body = Polygon(np.asarray(flat_tab.exterior.coords[:-1])[dist > 0.151])
+            assert body.distance(receiver_edge) >= clearance - 1e-6
     # The inset can shorten the hinge at either end; score only the attached
     # boundary, rather than the original longer tab template's fold line.
-    for (seam, tab), (a, b) in zip(net.tabs.items(), net.score_segments[-side_count:]):
+    for (seam, tab), (a, b) in zip(net.tabs.items(), net.score_segments[side_count:]):
         score = LineString([a, b])
         host = Polygon(net.faces[net.metadata["tab_hosts"][seam]])
-        assert score.length >= net.metadata["minimum_tab_width_mm"] - 1e-6
+        assert (
+            score.length
+            >= (2.0 if seam.startswith("support_") else net.metadata["minimum_tab_width_mm"]) - 1e-6
+        )
         assert Polygon(tab).boundary.buffer(1e-6).covers(score)
         assert host.boundary.buffer(1e-6).covers(score)
         actual_hinge = Polygon(tab).intersection(host, grid_size=1e-8)
@@ -158,7 +169,7 @@ def test_svg_uses_millimetres_and_separates_closed_cut_from_open_scores(side_cou
     assert cut is not None and score is not None
     assert cut.attrib["d"].endswith(" Z")
     assert "Z" not in score.attrib["d"]
-    assert score.attrib["d"].count("M ") == 2 * side_count
+    assert score.attrib["d"].count("M ") == side_count + len(net.tabs)
     assert root.find(".//s:text", ns) is None
     metadata = json.loads(root.find("s:metadata", ns).text)
     assert metadata["scale"] == 1.0
@@ -209,3 +220,65 @@ def test_export_rejects_invalid_sheet_margins(margin):
     net = unfold_pyramid(pyramid())
     with pytest.raises(SheetFitError):
         export_net_svg(net, margin_mm=margin)
+
+
+@pytest.mark.parametrize("side_count", [4, 6])
+@pytest.mark.parametrize("setback", [0.0, 0.15, 0.27])
+def test_shortest_seam_taper_and_wrapped_closure(side_count, setback):
+    original = pyramid(apex=(19, -11, 62), radius=25.0, side_count=side_count)
+    project = Project(base_shape="hexagon" if side_count == 6 else "square", tip_setback_mm=setback)
+    net = unfold_pyramid(original, tip_setback_mm=setback)
+    assert validate_net_geometry(original, net, project) == []
+    assert validate_net_geometry(original, net, project.model_copy(update={"tip_setback_mm": 0.5}))
+    distances = np.linalg.norm(original.base_vertices - original.apex, axis=1)
+    shortest = int(np.argmin(distances))
+    assert net.metadata["apex_seam_vertex"] == shortest
+    assert net.metadata["apex_seam_length_mm"] == pytest.approx(distances.min())
+    assert net.metadata["split_anchor"]
+    opposite = (net.metadata["base_hinge_side"] + side_count // 2) % side_count
+    assert net.metadata["base_anchor_side"] == opposite
+    for (name, tab), hinge in zip(net.tabs.items(), net.score_segments[side_count:], strict=True):
+        if name == f"apex_{shortest}":
+            assert np.linalg.norm(tab, axis=1).min() == pytest.approx(setback, abs=1e-7)
+            assert np.linalg.norm(hinge, axis=1).min() == pytest.approx(setback, abs=1e-7)
+        else:
+            assert net.metadata["tab_receivers"][name] == "base"
+            if name.startswith("support_"):
+                assert net.metadata["tab_hosts"][name] == f"side_{opposite}"
+                assert Polygon(tab).area >= 4
+    assert len(net.score_segments) == 2 * side_count + 2
+    assert Polygon(net.outline).is_valid
+
+
+def test_small_base_keeps_a_single_anchor_and_invalid_setback_fails():
+    original = pyramid(apex=(3, -7, 40), radius=17)
+    net = unfold_pyramid(original)
+    assert not net.metadata["split_anchor"]
+    assert validate_net_geometry(original, net, Project()) == []
+    for gap in (-0.1, 1.01, np.nan):
+        with pytest.raises(UnfoldingError, match="setback"):
+            unfold_pyramid(original, tip_setback_mm=gap)
+
+
+def test_sample_pen_layer_automatically_registered_with_cut_and_score():
+    net = unfold_pyramid(pyramid())
+    ns = {"s": "http://www.w3.org/2000/svg"}
+    root = ET.fromstring(export_net_svg(net))
+    plain = ET.fromstring(export_net_svg(net, draw_ids=False))
+    assert plain.find("s:g[@id='DRAW']", ns) is None
+    for op in ("CUT", "SCORE"):
+        query = f"s:g[@id='{op}']/s:path"
+        assert root.find(query, ns).attrib == plain.find(query, ns).attrib
+    pen = root.find("s:g[@id='DRAW']/s:path", ns)
+    assert pen.attrib["data-piece-id"] == "R001-C001"
+    assert pen.attrib["stroke"] == "#008000"
+    assert json.loads(root.find("s:metadata", ns).text)["operations"]["DRAW"] == "Pen"
+    label = make_net_label(net, LabelSettings())
+    coords = np.array([float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", pen.attrib["d"])]).reshape(
+        -1, 2
+    )
+    expected = (np.vstack(label.paths) - [net.outline[:, 0].min(), net.outline[:, 1].max()]) * [
+        1,
+        -1,
+    ] + 3
+    np.testing.assert_allclose(coords, expected, atol=1e-6)

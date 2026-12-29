@@ -124,7 +124,7 @@ def test_report_derives_status_deviations_and_preserves_unknowns(sample_data):
 
 
 def test_report_escapes_user_text_everywhere(sample_data):
-    _, _, sample, material = sample_data
+    artwork, net, sample, material = sample_data
     injection = '<script>alert("trial")</script> & note'
     changed = material.model_copy(
         update={
@@ -150,6 +150,6 @@ def test_report_escapes_user_text_everywhere(sample_data):
     report = reports.calibration_report_html(CalibrationBook(material=changed, records=[record]))
     assert "<script>" not in report
     assert "&lt;script&gt;alert(&quot;trial&quot;)&lt;/script&gt; &amp; note" in report
-    worksheet = reports._worksheet(changed, record.sample)
+    worksheet = reports._worksheet(changed, record.sample, net, artwork.project.draw_sample_ids)
     assert "<script>" not in worksheet
     assert "&lt;script&gt;" in worksheet

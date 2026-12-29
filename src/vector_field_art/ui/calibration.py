@@ -29,6 +29,7 @@ from vector_field_art.calibration_reports import (
     guided_calibration_zip,
 )
 from vector_field_art.models import Artwork
+from vector_field_art.reports import cricut_steps, folding_steps
 from vector_field_art.svg_export import export_net_svg
 from vector_field_art.unfolding import NET_ALGORITHM_VERSION, Net
 from vector_field_art.visualization import net_figure
@@ -55,7 +56,14 @@ NetBuilder = Callable[[str, int, str], Net]
 
 def _book() -> CalibrationBook:
     return CalibrationBook.model_validate_json(
-        st.session_state.get("calibration_book_json", CalibrationBook().model_dump_json())
+        st.session_state.get(
+            "calibration_book_json",
+            CalibrationBook(
+                material=MaterialProfile(
+                    scoring_tool="Single scoring wheel (01)", score_side="Front"
+                )
+            ).model_dump_json(),
+        )
     )
 
 
@@ -248,20 +256,25 @@ def _prepare(artwork: Artwork, book: CalibrationBook, build_net: NetBuilder) -> 
             st.session_state.pop("cal_edit_record_id", None)
             st.session_state["cal_trial_version"] = st.session_state.get("cal_trial_version", 0) + 1
         st.session_state["calibration_sample"] = sample.model_dump()
-        st.plotly_chart(net_figure(net), width="stretch", key="cal_net_preview")
+        st.plotly_chart(
+            net_figure(net, draw_ids=artwork.project.draw_sample_ids),
+            width="stretch",
+            key="cal_net_preview",
+        )
         st.info(
             f"Expected imported drawing: {sample.import_width_mm:.3f} × "
             f"{sample.import_height_mm:.3f} mm. Check these bounds in Design Space, "
             "not the SVG page size."
         )
+        st.write(cricut_steps(artwork.project.draw_sample_ids))
         st.write(
-            "1. Import the SVG. Assign black CUT to **Basic Cut**, blue SCORE to **Score**, "
-            "then **Attach** both layers. Do not Flatten.\n"
-            "2. Confirm the drawing dimensions and scored side before cutting. If your setup "
-            "requires mirroring, mirror the entire attached design exactly once.\n"
-            "3. Cut one sample. Before folding, measure one complete base edge between its "
-            "corners, excluding tabs. Peel the mat away from the stock to reduce curling."
+            "Before folding, measure a complete base edge between its corners. Keep the scored side outside."
         )
+        st.write(folding_steps(net))
+        if book.material.mirrored or book.material.score_side == "Back":
+            st.warning(
+                "Your saved setup differs from the front-scored trial. Mirroring also reverses pen lettering. Check the tip direction and ID before repeating."
+            )
         st.caption(
             f"Saved setup: {book.material.name} · scored face: {book.material.score_side} · "
             f"manual mirroring: {'Yes' if book.material.mirrored else 'No'}. "
@@ -269,7 +282,7 @@ def _prepare(artwork: Artwork, book: CalibrationBook, build_net: NetBuilder) -> 
         )
         st.download_button(
             "Download guided sample SVG",
-            export_net_svg(net, sw, sh, margin),
+            export_net_svg(net, sw, sh, margin, draw_ids=artwork.project.draw_sample_ids),
             f"{selected.id}_calibration.svg",
             "image/svg+xml",
         )

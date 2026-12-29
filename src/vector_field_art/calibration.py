@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .models import Artwork
 from .svg_export import export_net_svg
-from .unfolding import NET_ALGORITHM_VERSION, Net
+from .unfolding import NET_ALGORITHM_VERSION, Net, glue_depths
 
 CheckResult = Literal["Not checked", "Pass", "Fail"]
 
@@ -243,7 +243,9 @@ def make_sample(
     piece = next((p for p in artwork.pyramids if p.id == net.metadata["piece_id"]), None)
     if piece is None or piece.base_side_count != net.metadata["base_side_count"]:
         raise ValueError("The calibration net must belong to the current artwork.")
-    svg = export_net_svg(net, sheet_width_mm, sheet_height_mm, margin_mm)
+    svg = export_net_svg(
+        net, sheet_width_mm, sheet_height_mm, margin_mm, draw_ids=artwork.project.draw_sample_ids
+    )
     element = ET.fromstring(svg).find("{http://www.w3.org/2000/svg}metadata")
     if element is None or element.text is None:
         raise ValueError("Calibration SVG is missing its expected dimensions.")
@@ -263,7 +265,7 @@ def make_sample(
         json.dumps(fingerprint_data, sort_keys=True, allow_nan=False).encode("utf-8")
     ).hexdigest()
     dx, dy, height = (float(v) for v in piece.displacement)
-    depths = net.metadata["tab_widths_mm"].values()
+    depths = glue_depths(net).values()
     return SampleSnapshot(
         project_hash=artwork.project.geometry_hash(),
         net_fingerprint=fingerprint,

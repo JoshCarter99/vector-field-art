@@ -15,7 +15,7 @@ from .calibration import (
     make_sample,
 )
 from .models import Artwork
-from .reports import calibration_zip
+from .reports import calibration_zip, cricut_steps, folding_steps
 from .unfolding import Net
 
 _DIMENSIONS = {
@@ -92,7 +92,7 @@ def _material_table(material: MaterialProfile) -> str:
     )
 
 
-def _worksheet(material: MaterialProfile, sample: SampleSnapshot) -> str:
+def _worksheet(material: MaterialProfile, sample: SampleSnapshot, net: Net, draw_ids: bool) -> str:
     dimensions = "".join(
         f'<tr><th>{label}</th><td>{getattr(sample, name):.3f}</td><td class="blank"></td></tr>'
         for name, label in _DIMENSIONS.items()
@@ -118,21 +118,13 @@ These are the exported cut-outline bounds, including any quarter-turn needed to 
 They are not the SVG page dimensions. Design Space may discard empty margins.</p>
 <p>Recorded usable sheet: {sample.sheet_width_mm:g} × {sample.sheet_height_mm:g} mm;
 extra margin: {sample.margin_mm:g} mm. Check that your actual cardstock covers the drawing.</p>
-<ol><li>Assign black CUT to Basic Cut and blue SCORE to Score. Attach both layers
-and inspect their alignment in the Make preview. Do not Flatten.</li>
-<li>If imported dimensions differ, resolve units or scaling before cutting. Do not
-stretch width and height independently to make the readings pass.</li>
-<li>Establish the scored face on scrap. For Double Scoring Wheel, fold into the score;
-when the finished side faces down, mirror an asymmetric design exactly once in Design
-Space, including both attached layers. Check the assembled piece against the artwork.</li></ol>
+<ol><li>{cricut_steps(draw_ids)} Inspect alignment in the Make preview. Do not Flatten.</li>
+<li>If imported dimensions differ, resolve units or scaling before cutting.</li>
+<li>These instructions assume front scoring. If testing another setup, check handedness
+and lettering on scrap first. Mirroring reverses pen lettering too.</li></ol>
 <h2>3. Cut, dry-fit and glue one sample</h2>
-<p>Choose the actual material and available scoring tool in Design Space and make a test
-cut. If necessary, adjust cutting pressure; the More/Less setting does not change scoring
-wheel pressure. Peel the mat away from the cardstock to reduce curling.</p>
-<p>Pre-crease the folds, bring the side triangles into a shell and dry-fit the base.
-Check that every tab can be glued and pressed, especially the final seam, before applying
-adhesive. Close the side seam, then the base where access allows. Let the adhesive cure
-before checking base flatness, seam closure and tip quality.</p>
+<p>Peel the mat away from the cardstock to reduce curling. Keep the scored side outside.
+{folding_steps(net)} Check the base, seam and tip after the adhesive cures.</p>
 <p>Expected tab depths: {sample.tab_min_depth_mm:.3f}–{sample.tab_max_depth_mm:.3f} mm.
 Ideal folded lean: {sample.lean_deg:.2f}° from the board normal. Sheet thickness and
 folding behaviour may cause differences from these ideal dimensions.</p>
@@ -191,7 +183,10 @@ def guided_calibration_zip(
                 allow_nan=False,
             ),
         )
-        destination.writestr("physical_calibration_worksheet.html", _worksheet(material, sample))
+        destination.writestr(
+            "physical_calibration_worksheet.html",
+            _worksheet(material, sample, net, artwork.project.draw_sample_ids),
+        )
     return output.getvalue()
 
 

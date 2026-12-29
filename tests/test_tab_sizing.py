@@ -21,8 +21,12 @@ def _pyramid(side_count, edge_length, height=None, lean=(0.0, 0.0)):
 def _assert_measured_tab_quality(net, minimum=3.0):
     """Measure the exported polygons against their actual, possibly trimmed hinges."""
     side_count = net.metadata["base_side_count"]
-    assert len(net.tabs) == side_count
-    for (seam, points), (a, b) in zip(net.tabs.items(), net.score_segments[-side_count:]):
+    assert len(net.tabs) == side_count + 2 * net.metadata["split_anchor"]
+    for (seam, points), (a, b) in zip(
+        net.tabs.items(), net.score_segments[side_count:], strict=True
+    ):
+        if seam.startswith("support_"):
+            continue
         hinge_length = float(np.linalg.norm(b - a))
         along = (b - a) / hinge_length
         outward = np.array([-along[1], along[0]])
@@ -95,7 +99,12 @@ def _assert_folded_clearance(pyramid, net, clearance=2.0):
             if {vertex, receiver_ids[j]} == shared:
                 continue
             edge = LineString([receiving_points[i], receiving_points[j]])
-            assert flat_tab.distance(edge) >= clearance - 1e-6
+            body = flat_tab
+            if seam.startswith("apex_") and pyramid.apex_index in {vertex, receiver_ids[j]}:
+                dist = np.linalg.norm(tab, axis=1)
+                assert dist.min() == pytest.approx(0.15)
+                body = Polygon(np.asarray(flat_tab.exterior.coords[:-1])[dist > 0.151])
+            assert body.distance(edge) >= clearance - 1e-6
 
 
 @pytest.mark.parametrize("side_count", [4, 6])
@@ -121,7 +130,9 @@ def test_roomy_manual_target_is_kept_instead_of_choosing_compact_narrow_tabs(sid
     assert net.metadata["tab_sizing"] == "manual"
     assert net.metadata["requested_tab_width_mm"] == 12.0  # Auto would select 8 mm.
     assert net.metadata["reduced_tab_seams"] == []
-    for depth in net.metadata["tab_widths_mm"].values():
+    for name, depth in net.metadata["tab_widths_mm"].items():
+        if name.startswith("support_"):
+            continue
         assert depth == pytest.approx(12.0, abs=1e-6)
     _assert_measured_tab_quality(net)
     _assert_folded_clearance(pyramid, net)
@@ -165,7 +176,9 @@ def test_asymmetric_tabs_have_useful_area_and_honest_reduction_metadata(side_cou
     _assert_measured_tab_quality(net)
     _assert_folded_clearance(pyramid, net)
     actually_reduced = {
-        name for name, depth in net.metadata["tab_widths_mm"].items() if depth < 10.0 - 1e-6
+        name
+        for name, depth in net.metadata["tab_widths_mm"].items()
+        if not name.startswith("support_") and depth < 10.0 - 1e-6
     }
     assert set(net.metadata["reduced_tab_seams"]) == actually_reduced
 

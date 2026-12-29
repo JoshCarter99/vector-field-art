@@ -13,14 +13,20 @@ from vector_field_art.collision import validate_artwork
 from vector_field_art.geometry import build_artwork, piece_records
 from vector_field_art.models import MM_PER_INCH, Project
 from vector_field_art.presets import FIELD_PRESETS
-from vector_field_art.reports import calibration_zip, measurements_csv, validation_payload
+from vector_field_art.reports import (
+    calibration_zip,
+    cricut_steps,
+    folding_steps,
+    measurements_csv,
+    validation_payload,
+)
 from vector_field_art.svg_export import export_net_svg
 from vector_field_art.ui.artwork_preview import artwork_preview
 from vector_field_art.ui.assembly import assembly_panel
 from vector_field_art.ui.calibration import calibration_panel
 from vector_field_art.ui.fabrication import fabrication_panel
 from vector_field_art.ui.selection import ensure_selection, select_from_plot, select_from_widget
-from vector_field_art.unfolding import NET_ALGORITHM_VERSION, unfold_pyramid
+from vector_field_art.unfolding import NET_ALGORITHM_VERSION, glue_depths, unfold_pyramid
 from vector_field_art.visualization import (
     COLOUR_PRESETS,
     LIGHTING_PRESETS,
@@ -48,6 +54,7 @@ def _net(serialized: str, index: int, algorithm_version: str = NET_ALGORITHM_VER
         None if artwork.project.tab_sizing == "auto" else artwork.project.tab_width_mm,
         min_tab_width_mm=artwork.project.min_tab_width_mm,
         tab_edge_clearance_mm=artwork.project.tab_edge_clearance_mm,
+        tip_setback_mm=artwork.project.tip_setback_mm,
     )
 
 
@@ -298,7 +305,21 @@ def _editor() -> Project | None:
                     max_value=20.0,
                     value=project.tab_edge_clearance_mm,
                     step=0.5,
-                    help="Minimum gap from a folded tab to every other edge of the face it glues onto. Its own fold edge stays attached. Narrow tips may need shorter tabs or a different net.",
+                    help="Clearance from other receiving edges, except at the tapered tip of the side seam.",
+                )
+                tip_setback = st.number_input(
+                    "Tip tab setback (mm)",
+                    min_value=0.0,
+                    max_value=1.0,
+                    step=0.05,
+                    value=project.tip_setback_mm,
+                    format="%.2f",
+                    help="Distance along the shortest seam from the point to the start of the tapered tab. Try just under the measured card thickness. Zero reaches the apex.",
+                )
+                draw_ids = st.checkbox(
+                    "Draw IDs on sample bases",
+                    value=project.draw_sample_ids,
+                    help="Includes the piece ID and corner mark in single and guided sample SVGs. Cutting sheets has its own label controls.",
                 )
                 overhang = st.checkbox("Allow tips beyond the board", project.allow_overhang)
             submitted = st.form_submit_button("Generate artwork", type="primary", width="stretch")
@@ -328,6 +349,8 @@ def _editor() -> Project | None:
                     "tab_sizing": "auto" if tab_sizing == "Automatic" else "manual",
                     "min_tab_width_mm": minimum_tab_depth,
                     "tab_edge_clearance_mm": tab_edge_clearance,
+                    "tip_setback_mm": tip_setback,
+                    "draw_sample_ids": draw_ids,
                     "allow_overhang": overhang,
                 }
                 candidate = Project(**values)
@@ -442,11 +465,11 @@ def main() -> None:
                     )
                 with net_panel:
                     st.markdown(f"**Cutting net · {selected_id}**")
-                    figure = net_figure(selected_net)
+                    figure = net_figure(selected_net, draw_ids=project.draw_sample_ids)
                     figure.update_layout(height=480)
                     st.plotly_chart(figure, width="stretch", key="selected_net_preview")
                 st.caption(
-                    "Green = glue tabs · blue = score lines. Both views use millimetres; "
+                    "Green = glue tabs · gold = inner supports · blue = score lines. Both views use millimetres; "
                     "each is fitted independently to its panel. Open Cut & fold sample for tab measurements and downloads."
                 )
             except ValueError as error:
@@ -539,13 +562,16 @@ def main() -> None:
             try:
                 with st.spinner("Unfolding faces and fitting glue tabs…"):
                     net = _net(serialized, index, NET_ALGORITHM_VERSION)
-                st.plotly_chart(net_figure(net), width="stretch")
+                st.plotly_chart(net_figure(net, draw_ids=project.draw_sample_ids), width="stretch")
                 st.caption(
-                    f"Net bounds {net.metadata['width_mm']:.2f} × {net.metadata['height_mm']:.2f} mm · Green = glue tabs · Blue = score lines"
+                    f"Net bounds {net.metadata['width_mm']:.2f} × {net.metadata['height_mm']:.2f} mm · Green = glue tabs · Gold = dry supports · Blue = score lines"
                 )
                 st.caption(
-                    f"Tabs leave at least {net.metadata['tab_edge_clearance_mm']:g} mm from the other edges of their receiving faces. Their fold edges stay attached."
+                    f"Tabs leave at least {net.metadata['tab_edge_clearance_mm']:g} mm from other receiving edges except at the tapered tip. "
+                    f"Shortest seam {net.metadata['apex_seam_length_mm']:.2f} mm · Tip tab setback {project.tip_setback_mm:.2f} mm."
                 )
+                st.markdown("**Fold with the scored side facing out**")
+                st.write(folding_steps(net))
                 if (
                     net.metadata["folded_tab_interference_verified"]
                     and net.metadata["folded_tab_interference_scope"]
@@ -557,7 +583,7 @@ def main() -> None:
                     )
                 else:
                     st.info("Folded-tab interference has not been verified for this net.")
-                depths = net.metadata["tab_widths_mm"]
+                depths = glue_depths(net)
                 tab_stats = st.columns(3)
                 tab_stats[0].metric(
                     "Target tab depth", f"{net.metadata['requested_tab_width_mm']:.2f} mm"
@@ -612,7 +638,7 @@ def main() -> None:
                 sm = columns[2].number_input(
                     "Extra sheet margin (mm)", min_value=0.0, max_value=50.0, value=3.0
                 )
-                svg = export_net_svg(net, sw, sh, sm)
+                svg = export_net_svg(net, sw, sh, sm, draw_ids=project.draw_sample_ids)
                 st.download_button(
                     "Download calibration SVG",
                     svg,
@@ -626,9 +652,7 @@ def main() -> None:
                     f"{selected.id}_sample.zip",
                     "application/zip",
                 )
-                st.info(
-                    "In Design Space: assign black CUT to Basic Cut and blue SCORE to Score, then Attach both layers. Verify the imported drawing size before cutting. This SVG has not been mirrored."
-                )
+                st.info(cricut_steps(project.draw_sample_ids))
             except ValueError as error:
                 st.error(str(error))
     with calibration_tab:

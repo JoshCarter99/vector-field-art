@@ -309,7 +309,7 @@ def _job_panel(artwork: Artwork, settings: SheetSettings, polling: bool) -> None
     st.write(
         "Import one **sheets/mat_…svg** at a time. Assign CUT to **Basic Cut**, SCORE to "
         "**Score**, and green DRAW to **Pen** when enabled, then **Attach** all operations. "
-        "Check the listed dimensions. Establish the writing/scoring side on a trial; mirroring "
-        "a complete cutting sheet also mirrors its text. Transfer the ID and corner mark to the "
-        "concealed underside before closing the base if needed. Board templates stay front-facing and unmirrored."
+        "Check dimensions. For the single wheel (01), keep the finished side up, Mirror off "
+        "and the scores outside. Fold any small support ears inside first, close the base, "
+        "then glue the other tabs to its exposed underside."
     )

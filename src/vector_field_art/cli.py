@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--no-rotate", action="store_true")
             command.add_argument(
                 "--labels",
-                action="store_true",
+                action=argparse.BooleanOptionalAction,
+                default=True,
                 help="Add verified pen IDs and orientation marks to concealed bases.",
             )
             command.add_argument("--label-height", type=float, default=2.5)
@@ -152,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
                 None if project.tab_sizing == "auto" else project.tab_width_mm,
                 min_tab_width_mm=project.min_tab_width_mm,
                 tab_edge_clearance_mm=project.tab_edge_clearance_mm,
+                tip_setback_mm=project.tip_setback_mm,
             )
             if arguments.output.suffix.lower() == ".zip":
                 data = calibration_zip(
@@ -167,7 +169,11 @@ def main(argv: list[str] | None = None) -> int:
                 _write(
                     arguments.output,
                     export_net_svg(
-                        net, arguments.sheet_width, arguments.sheet_height, arguments.sheet_margin
+                        net,
+                        arguments.sheet_width,
+                        arguments.sheet_height,
+                        arguments.sheet_margin,
+                        draw_ids=project.draw_sample_ids,
                     ),
                 )
             else:

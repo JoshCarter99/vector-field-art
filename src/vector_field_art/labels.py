@@ -18,7 +18,7 @@ from shapely.ops import unary_union
 
 from .unfolding import Net
 
-LABEL_ALGORITHM_VERSION = "1-stroke-labels"
+LABEL_ALGORITHM_VERSION = "2-wrap-clearance"
 
 
 class LabelSettings(BaseModel):
@@ -166,6 +166,27 @@ def stroke_text(text: str, height_mm: float) -> tuple[np.ndarray, ...]:
     return tuple(paths)
 
 
+def _base_wraps(net: Net, base: np.ndarray, indices: list[int]) -> list[Polygon]:
+    """Reflect exterior tabs into the developed base, matching source corners."""
+    wraps = []
+    for seam, points in net.tabs.items():
+        if not seam.startswith("base_"):
+            continue
+        side = int(seam[5:])
+        host = net.faces[f"side_{side}"]
+        start, end = host[1:]
+        target = base[indices.index(side)]
+        other = base[indices.index((side + 1) % len(base))]
+        direction = (end - start) / np.linalg.norm(end - start)
+        along = (other - target) / np.linalg.norm(other - target)
+        normal = np.array([along[1], -along[0]])
+        if np.dot(base.mean(axis=0) - target, normal) < 0:
+            normal *= -1
+        local = (points - start) @ np.array([direction, [direction[1], -direction[0]]]).T
+        wraps.append(Polygon(target + local @ np.array([along, normal])))
+    return wraps
+
+
 def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
     """Fit two ID lines and a corner chevron at the requested size.
 
@@ -200,6 +221,11 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
     if safe.is_empty or not safe.covers(polygon.centroid):
         raise ValueError(f"{piece_id}: base is too small for a label at the requested clearance.")
 
+    # The underside is also the glue surface. Keep ink off the footprints
+    # of the external wraps, including a little space for glue squeeze-out.
+    wraps = unary_union(_base_wraps(net, base, indices))
+    if not wraps.is_empty:
+        safe = safe.difference(wraps.buffer(0.5 + settings.pen_width_mm / 2))
     height = settings.height_mm
     lines = (match[1], match[2])
     text_paths = tuple(
@@ -215,6 +241,10 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
     direction /= radius
     tangent = np.array([-direction[1], direction[0]])
     ray = safe.intersection(LineString([centre, vertex]))
+    if ray.geom_type == "MultiLineString":
+        ray = next(
+            (line for line in ray.geoms if line.distance(polygon.centroid) < 1e-7), LineString()
+        )
     if ray.is_empty or ray.geom_type != "LineString":
         raise ValueError(f"{piece_id}: orientation corner could not be located safely.")
     reach = max(float(np.dot(point - centre, direction)) for point in np.asarray(ray.coords))
@@ -249,7 +279,7 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
                     continue
                 return NetLabel(piece_id, paths, lines, height)
     raise ValueError(
-        f"{piece_id}: a {height:g} mm label and orientation mark do not fit inside the base "
+        f"{piece_id}: a {height:g} mm label and orientation mark do not fit clear of the folded wraps inside the base "
         f"with {settings.clearance_mm:g} mm ink clearance. Choose a smaller permitted label "
-        "height, enlarge the bases or disable plotted labels and use the reference guide."
+        "height, enlarge the bases or disable pen labels. For a sample, turn off Draw IDs on sample bases in Validation and tabs."
     )

@@ -220,6 +220,8 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     widget(app, "number_input", "Pyramids across a full row").set_value(3)
     widget(app, "number_input", "Height scale (mm)").set_value(30.0)
     widget(app, "number_input", "Tab edge clearance (mm)").set_value(3.5)
+    assert widget(app, "checkbox", "Draw IDs on sample bases").value
+    widget(app, "number_input", "Tip tab setback (mm)").set_value(0.2)
     widget(app, "selectbox", "Tab sizing").select("Manual")
     widget(app, "number_input", "Manual target tab depth (mm)").set_value(8.0)
     widget(app, "number_input", "Minimum usable tab depth (mm)").set_value(3.0)
@@ -233,6 +235,7 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     assert widget(app, "selectbox", "Base shape").value == base_shape
     assert json.loads(app.session_state["project_json"])["tab_edge_clearance_mm"] == 3.5
     saved = json.loads(app.session_state["project_json"])
+    assert saved["tip_setback_mm"] == 0.2
     assert (saved["tab_sizing"], saved["tab_width_mm"], saved["min_tab_width_mm"]) == (
         "manual",
         8,

@@ -1,8 +1,8 @@
 """Metric-preserving, single-pyramid calibration nets.
 
 The lateral triangles form a fan, with a complete square or hexagonal base
-hinged to one triangle. Each remaining seam receives a glue tab. We try every fan
-seam and base hinge; some extreme pyramids have no usable net in this family.
+hinged to one triangle. Each remaining seam receives a glue tab. We try the shortest
+lateral seam and every base hinge; some extreme pyramids have no usable net in this family.
 Such a failure is reported, never repaired by changing the pyramid's shape.
 This is a geometric calibration aid, not a material/assembly certification.
 """
@@ -14,9 +14,8 @@ from itertools import combinations
 from typing import Any
 
 import numpy as np
-from shapely import set_precision
-from shapely.geometry import LineString, Polygon
-from shapely.ops import unary_union
+from shapely import set_precision, snap, union_all
+from shapely.geometry import LineString, MultiPoint, Polygon, box
 
 from .models import Pyramid
 
@@ -25,7 +24,7 @@ _AREA_TOL = 1e-7
 _UNION_GRID = 1e-8
 # Bump when geometry or validation rules change; the UI includes this in its
 # net cache key so an older algorithm's result cannot survive a code upgrade.
-NET_ALGORITHM_VERSION = "2-folded-tab-interference"
+NET_ALGORITHM_VERSION = "3-short-seam-wrap-base"
 
 
 class UnfoldingError(ValueError):
@@ -76,6 +75,7 @@ class _Receiver:
 
     region: Polygon
     face_transform: np.ndarray
+    sides: int
 
     def fold(self, local: np.ndarray) -> Polygon:
         # All tabs landing on this face use the same origin and basis, even
@@ -93,7 +93,15 @@ def _signed_area(points: np.ndarray) -> float:
 
 def _joined_polygon(polygons: list[Polygon]) -> Polygon | None:
     # Snap only the derived cut boundary, not the true face/hinge coordinates.
-    joined = unary_union([set_precision(p, _UNION_GRID) for p in polygons])
+    joined = union_all(polygons, grid_size=_UNION_GRID)
+    if isinstance(joined, Polygon) and joined.is_valid and not joined.interiors:
+        return joined
+    # Rounding a rotated seam and its short hinge independently can create
+    # a microscopic slit. Insert coincident hinge vertices before retrying.
+    vertices = MultiPoint(np.vstack([np.asarray(p.exterior.coords[:-1]) for p in polygons]))
+    joined = union_all(
+        [snap(p, vertices, _LENGTH_TOL / 10) for p in polygons], grid_size=_UNION_GRID
+    )
     if not isinstance(joined, Polygon) or not joined.is_valid or joined.interiors:
         return None
     return joined
@@ -150,9 +158,9 @@ def _receiver_region(
             if (dp >= 0) != (dq >= 0):
                 output.append(p + dp / (dp - dq) * (q - p))
         if len(output) < 3:
-            return _Receiver(Polygon(), transform)
+            return _Receiver(Polygon(), transform, len(face_indices))
         clipped = np.asarray(output)
-    return _Receiver(set_precision(Polygon(clipped), _UNION_GRID), transform)
+    return _Receiver(set_precision(Polygon(clipped), _UNION_GRID), transform, len(face_indices))
 
 
 def _tab_options(
@@ -165,6 +173,7 @@ def _tab_options(
     core: Polygon,
     receiver_name: str,
     receiver_region: _Receiver,
+    tip_setback_mm: float | None = None,
 ) -> list[_Tab]:
     delta = end - start
     length = float(np.linalg.norm(delta))
@@ -178,6 +187,11 @@ def _tab_options(
     for width in widths:
         trim = min(width * 0.5, length * 0.15)
         taper = min(width * 0.4, length * 0.15)
+        if receiver_name == "base":
+            # Mitre the corners so neighbouring tabs can wrap onto the same
+            # base without meeting, even at full depth on square pieces.
+            slope = 1.0 if receiver_region.sides == 4 else 1 / np.sqrt(3)
+            taper = max(taper, slope * width + 0.5 - trim)
         if length - 2 * (trim + taper) < minimum:
             continue
         template = Polygon(
@@ -212,7 +226,19 @@ def _tab_options(
         patch_right = min(fold.bounds[2], useful_section.bounds[2])
         if patch_right - patch_left < 2 * minimum - _LENGTH_TOL:
             continue
-        hinge_x = np.asarray(fold.coords)[:, 0]
+        if tip_setback_mm is not None:
+            # Extend only the lateral tongue. Its useful glue rectangle was
+            # already proved inside the full inset. A straight taper from that
+            # body to a point on the seam stays inside the convex receiver.
+            tip_x = (
+                tip_setback_mm if np.linalg.norm(start) < _LENGTH_TOL else length - tip_setback_mm
+            )
+            if not (0 <= tip_x <= length):
+                continue
+            local = np.asarray(
+                MultiPoint(np.vstack((local, [tip_x, 0.0]))).convex_hull.exterior.coords[:-1]
+            )
+        hinge_x = local[np.abs(local[:, 1]) < _LENGTH_TOL, 0]
         points = start + np.outer(local[:, 0], direction) + np.outer(local[:, 1], outward)
         left, right = start + hinge_x.min() * direction, start + hinge_x.max() * direction
         polygon = Polygon(points)
@@ -244,6 +270,57 @@ def _tab_options(
             )
         )
     return choices
+
+
+def _split_anchor(
+    tab: _Tab, start: np.ndarray, receiver: _Receiver, minimum: float
+) -> list[_Tab] | None:
+    """Keep the centre for glue and leave two short, dry internal base stops.
+
+    Clip only within an already checked tab. Slots are open to the perimeter,
+    with independent hinges so that neither ear is scored across a cut.
+    """
+    length = tab.hinge_length
+    slot = 0.7
+    middle = max(2 * minimum + 0.1, 0.45 * length)
+    ear = min(6.0, (length - middle) / 2 - slot)
+    if ear < 3.5:
+        return None
+    origin, end = tab.hinge
+    along = (end - origin) / length
+    outward = np.array([along[1], -along[0]])
+    basis = np.array([along, outward])
+    local = Polygon((tab.points - origin) @ basis.T)
+    depth = min(4.0, tab.width)
+    parts: list[_Tab] = []
+    for left, right, height, patch in [
+        (ear + slot, length - ear - slot, tab.width, 2 * minimum),
+        (0.0, ear, depth, 2.0),
+        (length - ear, length, depth, 2.0),
+    ]:
+        clipped = local.intersection(box(left, 0, right, height), grid_size=_UNION_GRID)
+        if not isinstance(clipped, Polygon) or clipped.is_empty:
+            return None
+        check_depth = minimum if not parts else 2.0
+        section = clipped.intersection(
+            LineString([(left, check_depth), (right, check_depth)]), grid_size=_UNION_GRID
+        )
+        if section.length < patch - _LENGTH_TOL:
+            return None
+        coords = np.asarray(clipped.exterior.coords[:-1])
+        points = origin + coords @ basis
+        parts.append(
+            _Tab(
+                points,
+                Polygon(points),
+                (origin + left * along, origin + right * along),
+                float(coords[:, 1].max()),
+                tab.host,
+                tab.receiver,
+                receiver.fold(coords + [np.dot(origin - start, along), 0]),
+            )
+        )
+    return parts
 
 
 def _quality(measures: list[tuple[float, float, float]]) -> tuple[float, ...]:
@@ -329,12 +406,22 @@ def _choose_tabs(
     return best
 
 
+def glue_depths(net: Net) -> dict[str, float]:
+    """The two dry registration ears do not contribute any glue area."""
+    return {
+        key: depth
+        for key, depth in net.metadata["tab_widths_mm"].items()
+        if not key.startswith("support_")
+    }
+
+
 def unfold_pyramid(
     pyramid: Pyramid,
     tab_width_mm: float | None = None,
     min_tab_width_mm: float = 3.0,
     *,
     tab_edge_clearance_mm: float = 2.0,
+    tip_setback_mm: float = 0.15,
 ) -> Net:
     """Return a nonoverlapping square or hexagonal pyramid net with glue tabs.
 
@@ -343,13 +430,11 @@ def unfold_pyramid(
     manual sizing. These defaults are design heuristics, not glue-strength certification.
     Side lengths are calculated from the original 3D vertices. Each tab must
     contain a rectangular glue patch against its fold, at least
-    ``min_tab_width_mm`` deep and twice that long. The entire folded tab stays
-    ``tab_edge_clearance_mm`` from every receiving-face edge except its hinge.
-    Tabs sharing a receiving face cannot overlap or touch after folding into
-    their final positions. Paper thickness and folding motion are not modelled.
-    A bounded search checks
-    16 square or 36 hexagonal fan/base-hinge layouts. ``UnfoldingError`` means no usable layout was
-    found in this family, not that every possible unfolding is impossible.
+    ``min_tab_width_mm`` deep and twice that long.
+    The lateral tab has a tapered extension into the receiving-edge
+    clearance near the apex. Base tabs wrap onto the outside of the base.
+    Two optional small support ears sit inside it and do not need glue.
+    All final tab placements must stay separate, even on the same face.
     """
     if (
         not np.isfinite(min_tab_width_mm)
@@ -362,6 +447,8 @@ def unfold_pyramid(
         raise UnfoldingError("Tab widths must be finite and requested width >= minimum > 0.")
     if not np.isfinite(tab_edge_clearance_mm) or tab_edge_clearance_mm < 0:
         raise UnfoldingError("Tab edge clearance must be finite and nonnegative.")
+    if not np.isfinite(tip_setback_mm) or not 0 <= tip_setback_mm <= 1:
+        raise UnfoldingError("Tip tab setback must be between 0 and 1 mm.")
     vertices = np.asarray(pyramid.vertices, dtype=float)
     if vertices.shape not in ((5, 3), (7, 3)) or not np.isfinite(vertices).all():
         raise UnfoldingError(
@@ -405,7 +492,7 @@ def unfold_pyramid(
 
     best: Net | None = None
     best_rank: tuple[float, ...] | None = None
-    for seam in range(side_count):
+    for seam in np.flatnonzero(radii <= radii.min() + _LENGTH_TOL).tolist():
         order = [(seam + step) % side_count for step in range(side_count)]
         fan_points = [np.array([radii[seam], 0.0])]
         angle = 0.0
@@ -417,6 +504,71 @@ def unfold_pyramid(
             f"side_{side}": np.array([np.zeros(2), fan_points[k], fan_points[k + 1]])
             for k, side in enumerate(order)
         }
+
+        fan = _joined_polygon([Polygon(p) for p in side_faces.values()])
+        if fan is None:
+            continue
+        fan_options: dict[str, list[_Tab]] = {}
+        first_name, last_name = f"side_{seam}", f"side_{(seam - 1) % side_count}"
+        first, last = side_faces[first_name], side_faces[last_name]
+        fan_options[f"apex_{seam}"] = _tab_options(
+            first_name,
+            first,
+            first[0],
+            first[1],
+            widths,
+            min_tab_width_mm,
+            fan,
+            last_name,
+            _receiver_region(
+                vertices,
+                apex_index,
+                seam,
+                [apex_index, (seam - 1) % side_count, seam],
+                tab_edge_clearance_mm,
+            ),
+            tip_setback_mm,
+        ) + _tab_options(
+            last_name,
+            last,
+            last[2],
+            last[0],
+            widths,
+            min_tab_width_mm,
+            fan,
+            first_name,
+            _receiver_region(
+                vertices,
+                seam,
+                apex_index,
+                [apex_index, seam, (seam + 1) % side_count],
+                tab_edge_clearance_mm,
+            ),
+            tip_setback_mm,
+        )
+        for side in range(side_count):
+            name = f"side_{side}"
+            side_face = side_faces[name]
+            fan_options[f"base_{side}"] = _tab_options(
+                name,
+                side_face,
+                side_face[1],
+                side_face[2],
+                widths,
+                min_tab_width_mm,
+                fan,
+                "base",
+                _receiver_region(
+                    vertices,
+                    side,
+                    (side + 1) % side_count,
+                    list(range(side_count)),
+                    tab_edge_clearance_mm,
+                ),
+            )
+        # Search the most usable glue regions first.
+        for candidates in fan_options.values():
+            candidates.sort(key=lambda candidate: _tab_quality([candidate]), reverse=True)
 
         for attached_side in range(side_count):
             face = side_faces[f"side_{attached_side}"]
@@ -442,96 +594,57 @@ def unfold_pyramid(
                 for a, b in combinations(polygons, 2)
             ):
                 continue
-            core = _joined_polygon(polygons)
-            if core is None:
+            if _joined_polygon(polygons) is None:
                 continue
 
-            options: dict[str, list[_Tab]] = {}
-            first_name, last_name = f"side_{seam}", f"side_{(seam - 1) % side_count}"
-            first, last = faces[first_name], faces[last_name]
-            options[f"apex_{seam}"] = _tab_options(
-                first_name,
-                first,
-                first[0],
-                first[1],
-                widths,
-                min_tab_width_mm,
-                core,
-                last_name,
-                _receiver_region(
-                    vertices,
-                    apex_index,
-                    seam,
-                    [apex_index, (seam - 1) % side_count, seam],
-                    tab_edge_clearance_mm,
-                ),
-            ) + _tab_options(
-                last_name,
-                last,
-                last[2],
-                last[0],
-                widths,
-                min_tab_width_mm,
-                core,
-                first_name,
-                _receiver_region(
-                    vertices,
-                    seam,
-                    apex_index,
-                    [apex_index, seam, (seam + 1) % side_count],
-                    tab_edge_clearance_mm,
-                ),
-            )
-            for side in range(side_count):
-                if side == attached_side:
-                    continue
-                name = f"side_{side}"
-                side_face = faces[name]
-                options[f"base_{side}"] = _tab_options(
-                    "base",
-                    unfolded_base,
-                    unfolded_base[side],
-                    unfolded_base[(side + 1) % side_count],
-                    widths,
-                    min_tab_width_mm,
-                    core,
-                    name,
-                    _receiver_region(
-                        vertices,
-                        side,
-                        (side + 1) % side_count,
-                        [apex_index, side, (side + 1) % side_count],
-                        tab_edge_clearance_mm,
-                    ),
-                ) + _tab_options(
-                    name,
-                    side_face,
-                    side_face[1],
-                    side_face[2],
-                    widths,
-                    min_tab_width_mm,
-                    core,
-                    "base",
-                    _receiver_region(
-                        vertices,
-                        side,
-                        (side + 1) % side_count,
-                        list(range(side_count)),
-                        tab_edge_clearance_mm,
-                    ),
-                )
-            # Search the most usable glue regions first on either possible host.
-            for candidates in options.values():
-                candidates.sort(key=lambda candidate: _tab_quality([candidate]), reverse=True)
+            # The fan is fixed. Only the hinged panel changes and can
+            # obstruct an otherwise valid tab in this layout.
+            panel = polygons[-1]
+            options = {
+                name: [tab for tab in candidates if tab.polygon.distance(panel) > _LENGTH_TOL]
+                for name, candidates in fan_options.items()
+                if name != f"base_{attached_side}"
+            }
             tabs = _choose_tabs(options, polygons)
             if tabs is None:
                 continue
+            opposite = (attached_side + side_count // 2) % side_count
+            anchor = f"base_{opposite}"
+            split = _split_anchor(
+                tabs[anchor],
+                faces[f"side_{opposite}"][1],
+                _receiver_region(
+                    vertices,
+                    opposite,
+                    (opposite + 1) % side_count,
+                    list(range(side_count)),
+                    tab_edge_clearance_mm,
+                ),
+                min_tab_width_mm,
+            )
+            if split:
+                candidate = {
+                    **tabs,
+                    anchor: split[0],
+                    "support_left": split[1],
+                    "support_right": split[2],
+                }
+                if (
+                    _joined_polygon(polygons + [tab.polygon for tab in candidate.values()])
+                    is not None
+                ):
+                    tabs = candidate
             complete = _joined_polygon(polygons + [tab.polygon for tab in tabs.values()])
             if complete is None:
                 continue
             bounds = complete.bounds
             width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
-            rank = (*_tab_quality(list(tabs.values())), -round(width * height, 6))
+            glue_tabs = [tab for name, tab in tabs.items() if not name.startswith("support_")]
+            rank = (
+                float(len(tabs) > side_count),
+                *_tab_quality(glue_tabs),
+                -round(width * height, 6),
+            )
             if best_rank is not None and rank <= best_rank:
                 continue
             scores = [(np.zeros(2), fan_points[k]) for k in range(1, side_count)]
@@ -559,6 +672,12 @@ def unfold_pyramid(
                     "face_vertex_indices": source_indices,
                     "base_hinge_side": attached_side,
                     "apex_seam_vertex": seam,
+                    "apex_seam_length_mm": float(radii[seam]),
+                    "tip_setback_mm": tip_setback_mm,
+                    "tab_edge_clearance_scope": "except_shared_hinges_and_apex_taper",
+                    "base_closure": "external_wrap",
+                    "base_anchor_side": opposite,
+                    "split_anchor": len(tabs) > side_count,
                     "requested_tab_width_mm": tab_width_mm,
                     "tab_sizing": sizing,
                     "minimum_tab_width_mm": min_tab_width_mm,
@@ -571,7 +690,10 @@ def unfold_pyramid(
                     "tab_hinge_lengths_mm": {name: tab.hinge_length for name, tab in tabs.items()},
                     "tab_areas_mm2": {name: float(tab.polygon.area) for name, tab in tabs.items()},
                     "reduced_tab_seams": [
-                        name for name, tab in tabs.items() if tab.width < tab_width_mm - _LENGTH_TOL
+                        name
+                        for name, tab in tabs.items()
+                        if not name.startswith("support_")
+                        and tab.width < tab_width_mm - _LENGTH_TOL
                     ],
                     "tab_hosts": {name: tab.host for name, tab in tabs.items()},
                     "tab_receivers": {name: tab.receiver for name, tab in tabs.items()},
@@ -588,12 +710,12 @@ def unfold_pyramid(
             best_rank = rank
     if best is None:
         raise UnfoldingError(
-            f"No nonoverlapping fan net with a complete base and {side_count} usable tabs "
+            f"No nonoverlapping fan net with the shortest seam, wraparound base and {side_count} usable glue tabs "
             f"was found with {tab_edge_clearance_mm:g} mm receiving-edge clearance "
             f"and {min_tab_width_mm:g} mm minimum usable tab depth, "
             "while keeping tabs separate in their folded positions. "
             "Try a taller or less tilted pyramid, larger base, or smaller allowed tab width. "
-            "The requested clearance has not been reduced. "
+            "The full clearance is required outside the tip taper. "
             "Other net topologies may still be possible."
         )
     return best

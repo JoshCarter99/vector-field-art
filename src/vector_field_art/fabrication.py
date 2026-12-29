@@ -40,7 +40,27 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
     if net.metadata.get("piece_id") != piece.id:
         return ["The net belongs to a different piece."]
     expected = {"base", *(f"side_{i}" for i in range(n))}
-    if set(net.faces) != expected or len(net.tabs) != n or len(net.score_segments) != 2 * n:
+    seam_id = net.metadata.get("apex_seam_vertex")
+    hinge_id = net.metadata.get("base_hinge_side")
+    if (
+        not isinstance(seam_id, int)
+        or not isinstance(hinge_id, int)
+        or seam_id not in range(n)
+        or hinge_id not in range(n)
+    ):
+        return ["Invalid seam or base hinge."]
+    lengths = np.linalg.norm(piece.base_vertices - piece.apex, axis=1)
+    if lengths[seam_id] > lengths.min() + 1e-6:
+        errors.append("The lateral seam must be on the shortest edge.")
+    anchor = (hinge_id + n // 2) % n
+    supports = {"support_left", "support_right"} if net.metadata.get("split_anchor") else set()
+    tab_sides = {f"base_{i}": i for i in range(n) if i != hinge_id}
+    tab_sides.update({key: anchor for key in supports})
+    if (
+        set(net.faces) != expected
+        or set(net.tabs) != {*tab_sides, f"apex_{seam_id}"}
+        or len(net.score_segments) != n + len(net.tabs)
+    ):
         return ["The net is missing a face, tab or fold, or contains duplicates."]
     try:
         indices = net.metadata["face_vertex_indices"]
@@ -73,6 +93,11 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
         for seam, tab in net.tabs.items():
             host = net.metadata["tab_hosts"][seam]
             receiver = net.metadata["tab_receivers"][seam]
+            if seam in tab_sides:
+                if receiver != "base" or host != f"side_{tab_sides[seam]}":
+                    return [f"{seam}: base tabs must wrap from their side onto the base."]
+            elif {host, receiver} != {f"side_{seam_id}", f"side_{(seam_id - 1) % n}"}:
+                return [f"{seam}: wrong host or receiver for the shortest seam."]
             host_ids, receiver_ids = indices[host], indices[receiver]
             shared = set(host_ids) & set(receiver_ids)
             if host == receiver or len(shared) != 2:
@@ -115,19 +140,32 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
             )
             if not polygon.is_valid or not Polygon(face_points).buffer(1e-6).covers(polygon):
                 errors.append(f"{seam}: folded tab does not fit its receiving face.")
+            body = polygon
+            lateral = seam not in tab_sides
+            if lateral:
+                # Only the taper point may enter the inset beside the apex.
+                # Its distance from the apex is measured along the host edge.
+                target = (
+                    net.faces[host][host_ids.index(n)]
+                    + (along2 if start_id == n else -along2) * project.tip_setback_mm
+                )
+                is_tip = np.linalg.norm(tab - target, axis=1) < 1e-6
+                if is_tip.sum() != 1 or len(tab) < 4:
+                    return [f"{seam}: incorrect tip tab setback."]
+                body = Polygon(np.asarray(polygon.exterior.coords)[:-1][~is_tip])
             for i, vertex in enumerate(receiver_ids):
                 j = (i + 1) % len(receiver_ids)
                 if {vertex, receiver_ids[j]} != shared:
-                    if (
-                        polygon.distance(LineString([face_points[i], face_points[j]]))
-                        < project.tab_edge_clearance_mm - 1e-6
-                    ):
+                    if (body if n in (vertex, receiver_ids[j]) else polygon).distance(
+                        LineString([face_points[i], face_points[j]])
+                    ) < project.tab_edge_clearance_mm - 1e-6:
                         errors.append(f"{seam}: receiving-edge clearance is too small.")
                         break
             folded.setdefault(receiver, []).append(polygon)
             # A useful rectangular glue patch must touch the hinge and reach
             # the configured depth, rather than just reaching it at one point.
-            minimum = project.min_tab_width_mm
+            minimum = 2.0 if seam in supports else project.min_tab_width_mm
+            required_length = 2.0 if seam in supports else 2 * minimum
             patch = Polygon(local).buffer(1e-7)
             reach = float(np.max(np.abs(local[:, 0]))) + 10 * minimum
             bottom = patch.intersection(LineString([(-reach, 0), (reach, 0)]))
@@ -135,17 +173,18 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
             if bottom.is_empty or top.is_empty:
                 errors.append(f"{seam}: no usable glue patch against the fold.")
             else:
+                on_fold = local[np.abs(local[:, 1]) < 1e-6, 0]
+                if len(on_fold) < 2:
+                    return [f"{seam}: missing tab hinge."]
                 hinges.append(
-                    LineString(
-                        [start + along2 * bottom.bounds[0], start + along2 * bottom.bounds[2]]
-                    )
+                    LineString([start + along2 * on_fold.min(), start + along2 * on_fold.max()])
                 )
                 left, right = (
                     max(bottom.bounds[0], top.bounds[0]),
                     min(bottom.bounds[2], top.bounds[2]),
                 )
                 rectangle = Polygon([(left, 0), (right, 0), (right, minimum), (left, minimum)])
-                if right - left < 2 * minimum - 1e-6 or not Polygon(local).buffer(1e-6).covers(
+                if right - left < required_length - 1e-6 or not Polygon(local).buffer(1e-6).covers(
                     rectangle
                 ):
                     errors.append(f"{seam}: usable glue patch is below the requested minimum.")
@@ -156,7 +195,7 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
         actual_scores = [LineString(segment) for segment in net.score_segments]
         joined_scores = unary_union(actual_scores)
         if (
-            len(hinges) != 2 * n
+            len(hinges) != n + len(net.tabs)
             or not expected_scores.buffer(1e-6).covers(joined_scores)
             or not joined_scores.buffer(1e-6).covers(expected_scores)
             or abs(sum(s.length for s in actual_scores) - expected_scores.length) > 1e-4
@@ -322,6 +361,7 @@ class FabricationJob:
                         None if project.tab_sizing == "auto" else project.tab_width_mm,
                         min_tab_width_mm=project.min_tab_width_mm,
                         tab_edge_clearance_mm=project.tab_edge_clearance_mm,
+                        tip_setback_mm=project.tip_setback_mm,
                     )
                     errors = validate_net_geometry(piece, net, project)
                     if errors:

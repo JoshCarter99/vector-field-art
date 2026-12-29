@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 import plotly.graph_objects as go
 
+from .labels import LabelSettings, make_net_label
 from .models import Artwork, Pyramid
 from .unfolding import Net
 
@@ -406,7 +407,7 @@ def artwork_figure(
     return figure
 
 
-def net_figure(net: Net) -> go.Figure:
+def net_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
     figure = go.Figure()
     for kind, polygons, fill in [("Face", net.faces, "#e3e2d8"), ("Glue tab", net.tabs, "#afc4b4")]:
         for name, polygon in polygons.items():
@@ -416,14 +417,29 @@ def net_figure(net: Net) -> go.Figure:
                     x=closed[:, 0],
                     y=closed[:, 1],
                     fill="toself",
-                    fillcolor=fill,
+                    fillcolor="#e8b857" if name.startswith("support_") else fill,
                     line={"color": "#aaa99d", "width": 0.6},
                     mode="lines",
-                    name=f"{kind} · {name}",
+                    name="Dry support · fold inside"
+                    if name.startswith("support_")
+                    else f"{kind} · {name}",
                     hoverinfo="name",
                     showlegend=False,
                 )
             )
+    label = make_net_label(net, LabelSettings(enabled=draw_ids))
+    if label:
+        strokes = np.vstack([np.vstack((path, [np.nan, np.nan])) for path in label.paths])
+        figure.add_trace(
+            go.Scatter(
+                x=strokes[:, 0],
+                y=strokes[:, 1],
+                name=f"Pen · {label.piece_id}",
+                mode="lines",
+                line={"color": "#006b40", "width": 1.5},
+                hoverinfo="name",
+            )
+        )
     outline = np.vstack((net.outline, net.outline[0]))
     figure.add_trace(
         go.Scatter(

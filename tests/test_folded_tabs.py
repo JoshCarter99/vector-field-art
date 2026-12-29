@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from shapely.geometry import LineString, Polygon, box
 
+from vector_field_art.labels import LabelSettings, make_net_label
 from vector_field_art.models import Pyramid
 from vector_field_art.unfolding import _choose_tabs, _Tab, _tabs_conflict, unfold_pyramid
 
@@ -109,28 +110,47 @@ def _folded_polygons(pyramid, net):
             if {vertex_id, receiver_ids[following]} == seam_ids:
                 continue
             boundary = LineString([face_points[edge], face_points[following]])
-            assert flat.distance(boundary) >= 2.0 - 1e-6
+            body = flat
+            if seam.startswith("apex_") and pyramid.apex_index in {
+                vertex_id,
+                receiver_ids[following],
+            }:
+                dist = np.linalg.norm(tab_points, axis=1)
+                assert dist.min() == pytest.approx(0.15)
+                body = Polygon(np.asarray(flat.exterior.coords[:-1])[dist > 0.151])
+            assert body.distance(boundary) >= 2.0 - 1e-6
         grouped[receiver].append((seam, flat))
     return grouped
 
 
 def _assert_final_placement(pyramid, net):
     count = pyramid.base_side_count
-    assert len(net.tabs) == count
+    assert len(net.tabs) == count + 2 * net.metadata["split_anchor"]
     grouped = _folded_polygons(pyramid, net)
-    assert sum(len(tabs) for tabs in grouped.values()) == count
+    assert sum(len(tabs) for tabs in grouped.values()) == len(net.tabs)
     for receiver, tabs in grouped.items():
         for (name_a, a), (name_b, b) in combinations(tabs, 2):
             message = f"{name_a} and {name_b} interfere on {receiver}"
             assert a.intersection(b).area < 1e-8, message
             assert a.distance(b) > 5e-7, message  # Reject touching as well as interior overlap.
-    for tab_points, score in zip(net.tabs.values(), net.score_segments[-count:]):
-        _assert_rectangle_at_hinge(tab_points, score)
+    for (seam, tab_points), score in zip(net.tabs.items(), net.score_segments[count:], strict=True):
+        if not seam.startswith("support_"):
+            _assert_rectangle_at_hinge(tab_points, score)
     assert net.metadata["tab_edge_clearance_mm"] == 2.0
     assert net.metadata["minimum_tab_width_mm"] == 3.0
     assert net.metadata["folded_tab_interference_verified"] is True
     assert net.metadata["folded_tab_interference_scope"] == "ideal_final_face_placement"
     assert net.metadata["physical_assembly_verified"] is False
+    # Independently undo the reflection of the base into the receiver frame.
+    base = net.faces["base"]
+    x = _unit(base[1] - base[0])
+    y = np.array([x[1], -x[0]])
+    label = make_net_label(net, LabelSettings())
+    for path in label.paths:
+        ink = LineString((path - base[0]) @ np.array([x, y]).T).buffer(0.2)
+        for name, wrap in grouped["base"]:
+            if name.startswith("base_"):
+                assert ink.distance(wrap) >= 0.5 - 1e-6
 
 
 @pytest.mark.parametrize("side_count", [4, 6])

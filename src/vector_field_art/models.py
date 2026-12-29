@@ -38,6 +38,8 @@ class Project(BaseModel):
     tab_sizing: Literal["auto", "manual"] = "auto"
     min_tab_width_mm: float = Field(default=3.0, ge=1.5, le=20)
     tab_edge_clearance_mm: float = Field(default=2.0, ge=2.0, le=20)
+    draw_sample_ids: bool = True
+    tip_setback_mm: float = Field(default=0.15, ge=0, le=1)
     allow_overhang: bool = False
 
     @property
