@@ -15,7 +15,7 @@ from .calibration import (
     make_sample,
 )
 from .models import Artwork
-from .reports import calibration_zip, cricut_steps, folding_steps
+from .reports import calibration_zip, cricut_steps, folding_steps, tip_summary
 from .unfolding import Net
 
 _DIMENSIONS = {
@@ -31,7 +31,7 @@ _CHECKS = {
     "scores_fold_clean": "Folds follow scores without cracking",
     "tabs_accessible": "Tabs fit, can be pressed and glue securely",
     "base_flat": "Base sits flat after glue has cured",
-    "tip_and_seams": "Tip and seams close cleanly",
+    "tip_and_seams": "Tip and seams fit without unintended gaps",
     "direction_correct": "Tip direction and handedness match the artwork",
 }
 _SCOPE = (
@@ -93,6 +93,11 @@ def _material_table(material: MaterialProfile) -> str:
 
 
 def _worksheet(material: MaterialProfile, sample: SampleSnapshot, net: Net, draw_ids: bool) -> str:
+    tip_target = (
+        "the highest point on the cut rim. Measure offsets to the centre of the opening."
+        if net.metadata["tip_trim_mm"]
+        else "the apex."
+    )
     dimensions = "".join(
         f'<tr><th>{label}</th><td>{getattr(sample, name):.3f}</td><td class="blank"></td></tr>'
         for name, label in _DIMENSIONS.items()
@@ -123,6 +128,7 @@ extra margin: {sample.margin_mm:g} mm. Check that your actual cardstock covers t
 <li>These instructions assume front scoring. If testing another setup, check handedness
 and lettering on scrap first. Mirroring reverses pen lettering too.</li></ol>
 <h2>3. Cut, dry-fit and glue one sample</h2>
+<p>{tip_summary(net)}</p>
 <p>Peel the mat away from the cardstock to reduce curling. Keep the scored side outside.
 {folding_steps(net)} Check the base, seam and tip after the adhesive cures.</p>
 <p>Expected tab depths: {sample.tab_min_depth_mm:.3f}–{sample.tab_max_depth_mm:.3f} mm.
@@ -131,7 +137,7 @@ folding behaviour may cause differences from these ideal dimensions.</p>
 <h2>4. Measure and record what happened</h2>
 <p>All readings below are in millimetres. Measure the base polygon edge between its
 corners, excluding tabs. Relief height is the perpendicular distance from the base plane
-to the tip, not a sloping side edge. Optional tip offsets require the intended board
+to {tip_target} Optional tip offsets require the intended board
 orientation: from base centre, positive X is right and positive Y is up on the board.</p>
 <table><thead><tr><th>Measurement</th><th>Expected (mm)</th><th>Actual (mm)</th></tr></thead>
 <tbody>{dimensions}</tbody></table>

@@ -52,7 +52,20 @@ def cricut_steps(draw_ids: bool) -> str:
     )
 
 
+def tip_summary(net: Net) -> str:
+    data = net.metadata
+    trim = data["tip_trim_mm"]
+    cut = f"Tip trimmed by {trim:.2f} mm, leaving an opening." if trim else "Point intact."
+    return (
+        f"{cut} Distances from the original point along the edges · "
+        f"Glue tab {data['tab_start_mm']:.2f} mm · "
+        f"Face scores {data['fan_score_start_mm']:.2f} mm · "
+        f"Seam score {data['seam_score_start_mm']:.2f} mm."
+    )
+
+
 def folding_steps(net: Net) -> str:
+    alignment = "aligning the cut rim" if net.metadata["tip_trim_mm"] else "aligning the tip"
     anchor = (
         "On the split tab opposite the base hinge, fold only the two small ears inward. "
         "Leave them dry. Lower the base onto them and glue the centre tab over the underside. "
@@ -60,7 +73,7 @@ def folding_steps(net: Net) -> str:
         else "This edge is too short for support ears. Lower the base and glue the opposite tab over its underside first. "
     )
     return (
-        "Pre-crease and dry-fit. Glue the tapered tab inside the shortest seam, aligning the tip first. "
+        f"Pre-crease and dry-fit. Glue the tapered tab inside the shortest seam, {alignment} first. "
         + anchor
         + "Wrap the remaining side tabs onto the exposed underside of the base. "
         "Press the base against a flat surface while the glue sets."
@@ -111,7 +124,7 @@ def calibration_zip(
 <h1>Cut and fold sample · {safe_id}</h1><p class="note">Calibration sample only. Physical fit, stock thickness, glue access and assembly have not yet been verified. This package is not a production release of the whole artwork.</p>
 <p>Artwork: {artwork.project.board_width_mm:g} × {artwork.project.board_height_mm:g} mm.
 Input reference: <code>{artwork.project.geometry_hash()}</code>.</p>
-<p>Folded tabs leave at least <strong>{net.metadata["tab_edge_clearance_mm"]:g} mm</strong> from other receiving edges except at the tapered tip. The shortest seam is {net.metadata["apex_seam_length_mm"]:.2f} mm. The tab starts {net.metadata["tip_setback_mm"]:.2f} mm from the point.</p>
+<p>Folded tabs leave at least <strong>{net.metadata["tab_edge_clearance_mm"]:g} mm</strong> from other receiving edges except at the tapered tip. The shortest seam is {net.metadata["apex_seam_length_mm"]:.2f} mm. {tip_summary(net)}</p>
 <p>{interference_status} Sheet thickness, folding motion and glue access still need a physical test.</p>
 <p>{sizing_label} tab sizing: target depth <strong>{net.metadata["requested_tab_width_mm"]:.2f} mm</strong>; minimum usable depth <strong>{net.metadata["minimum_tab_width_mm"]:.2f} mm</strong>. Actual peak depths: {min(depths.values()):.2f}–{max(depths.values()):.2f} mm.</p>
 <p>Each glue tab contains a rectangular glue area against its fold at least {net.metadata["minimum_tab_width_mm"]:g} mm deep and {2 * net.metadata["minimum_tab_width_mm"]:g} mm long.</p>

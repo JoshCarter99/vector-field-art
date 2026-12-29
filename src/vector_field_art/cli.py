@@ -154,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
                 min_tab_width_mm=project.min_tab_width_mm,
                 tab_edge_clearance_mm=project.tab_edge_clearance_mm,
                 tip_setback_mm=project.tip_setback_mm,
+                score_setback_mm=project.score_setback_mm,
+                tip_trim_mm=project.tip_trim_mm,
             )
             if arguments.output.suffix.lower() == ".zip":
                 data = calibration_zip(

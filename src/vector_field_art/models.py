@@ -39,7 +39,9 @@ class Project(BaseModel):
     min_tab_width_mm: float = Field(default=3.0, ge=1.5, le=20)
     tab_edge_clearance_mm: float = Field(default=2.0, ge=2.0, le=20)
     draw_sample_ids: bool = True
-    tip_setback_mm: float = Field(default=0.15, ge=0, le=1)
+    tip_setback_mm: float = Field(default=0.0, ge=0, le=1)
+    score_setback_mm: float = Field(default=0.75, ge=0, le=5)
+    tip_trim_mm: float = Field(default=0.0, ge=0, le=2)
     allow_overhang: bool = False
 
     @property
@@ -98,6 +100,11 @@ class Pyramid:
     @property
     def base_vertices(self) -> np.ndarray:
         return self.vertices[:-1]
+
+    def tip_rim(self, trim_mm: float) -> np.ndarray:
+        """Points on the sloping edges, measured from the original apex."""
+        rays = self.base_vertices - self.apex
+        return self.apex + trim_mm * rays / np.linalg.norm(rays, axis=1)[:, None]
 
     @property
     def edges(self) -> tuple[tuple[int, int], ...]:

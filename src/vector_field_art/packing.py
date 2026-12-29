@@ -106,7 +106,7 @@ def _net_errors(net: Net) -> list[str]:
     if not net.faces or "base" not in net.faces:
         return ["net must contain its complete base and faces"]
     parts = []
-    for name, coordinates in [*net.faces.items(), *net.tabs.items()]:
+    for name, coordinates in [*net.material_faces.items(), *net.tabs.items()]:
         points = _points(coordinates)
         if points is None:
             errors.append(f"{name} must contain finite 2D coordinates")
@@ -326,7 +326,10 @@ def validate_layout(layout: SheetLayout, expected_ids: Iterable[str]) -> list[st
         if not region.buffer(_TOLERANCE_MM).covers(polygon):
             errors.append(prefix + "cut outline extends beyond the usable sheet margin.")
         # Revalidate transformed geometry, not just stored bounding rectangles.
-        for name, coordinates in [*placement.net.faces.items(), *placement.net.tabs.items()]:
+        for name, coordinates in [
+            *placement.net.material_faces.items(),
+            *placement.net.tabs.items(),
+        ]:
             part = Polygon(placement.transform(coordinates))
             if not region.buffer(_TOLERANCE_MM).covers(part):
                 errors.append(prefix + f"{name} extends beyond the usable sheet margin.")

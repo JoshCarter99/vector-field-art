@@ -116,8 +116,8 @@ def _folded_polygons(pyramid, net):
                 receiver_ids[following],
             }:
                 dist = np.linalg.norm(tab_points, axis=1)
-                assert dist.min() == pytest.approx(0.15)
-                body = Polygon(np.asarray(flat.exterior.coords[:-1])[dist > 0.151])
+                assert dist.min() == pytest.approx(0.0, abs=1e-7)
+                body = Polygon(np.asarray(flat.exterior.coords[:-1])[dist > 1e-6])
             assert body.distance(boundary) >= 2.0 - 1e-6
         grouped[receiver].append((seam, flat))
     return grouped

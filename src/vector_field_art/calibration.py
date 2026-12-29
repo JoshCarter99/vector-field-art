@@ -265,6 +265,11 @@ def make_sample(
         json.dumps(fingerprint_data, sort_keys=True, allow_nan=False).encode("utf-8")
     ).hexdigest()
     dx, dy, height = (float(v) for v in piece.displacement)
+    if trim := net.metadata["tip_trim_mm"]:
+        # Equal setbacks on a leaning piece need not produce a level rim.
+        rim = piece.tip_rim(trim) - piece.centre
+        dx, dy = rim[:, :2].mean(axis=0)
+        height = float(rim[:, 2].max())
     depths = glue_depths(net).values()
     return SampleSnapshot(
         project_hash=artwork.project.geometry_hash(),

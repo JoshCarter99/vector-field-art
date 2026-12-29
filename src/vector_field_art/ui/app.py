@@ -18,6 +18,7 @@ from vector_field_art.reports import (
     cricut_steps,
     folding_steps,
     measurements_csv,
+    tip_summary,
     validation_payload,
 )
 from vector_field_art.svg_export import export_net_svg
@@ -55,6 +56,8 @@ def _net(serialized: str, index: int, algorithm_version: str = NET_ALGORITHM_VER
         min_tab_width_mm=artwork.project.min_tab_width_mm,
         tab_edge_clearance_mm=artwork.project.tab_edge_clearance_mm,
         tip_setback_mm=artwork.project.tip_setback_mm,
+        score_setback_mm=artwork.project.score_setback_mm,
+        tip_trim_mm=artwork.project.tip_trim_mm,
     )
 
 
@@ -307,6 +310,11 @@ def _editor() -> Project | None:
                     step=0.5,
                     help="Clearance from other receiving edges, except at the tapered tip of the side seam.",
                 )
+                st.markdown("**Pyramid tip**")
+                st.caption(
+                    "Sample C · 0 mm tab setback, 0.75 mm score setback, 0 mm trim. "
+                    "Measure along the sloping edges from the original point."
+                )
                 tip_setback = st.number_input(
                     "Tip tab setback (mm)",
                     min_value=0.0,
@@ -314,7 +322,25 @@ def _editor() -> Project | None:
                     step=0.05,
                     value=project.tip_setback_mm,
                     format="%.2f",
-                    help="Distance along the shortest seam from the point to the start of the tapered tab. Try just under the measured card thickness. Zero reaches the apex.",
+                    help="Where the tapered glue tab begins on the shortest seam. Zero extends it to the tip.",
+                )
+                score_setback = st.number_input(
+                    "Score setback (mm)",
+                    min_value=0.0,
+                    max_value=5.0,
+                    step=0.05,
+                    value=project.score_setback_mm,
+                    format="%.2f",
+                    help="How far the radial score lines stop short of the point. The seam score stays on the tab. Base folds are unchanged.",
+                )
+                tip_trim = st.number_input(
+                    "Physical tip trim (mm)",
+                    min_value=0.0,
+                    max_value=2.0,
+                    step=0.05,
+                    value=project.tip_trim_mm,
+                    format="%.2f",
+                    help="Zero keeps the point. A positive value cuts across each face, leaving a small opening. Tabs and scores stop at the cut if needed.",
                 )
                 draw_ids = st.checkbox(
                     "Draw IDs on sample bases",
@@ -350,6 +376,8 @@ def _editor() -> Project | None:
                     "min_tab_width_mm": minimum_tab_depth,
                     "tab_edge_clearance_mm": tab_edge_clearance,
                     "tip_setback_mm": tip_setback,
+                    "score_setback_mm": score_setback,
+                    "tip_trim_mm": tip_trim,
                     "draw_sample_ids": draw_ids,
                     "allow_overhang": overhang,
                 }
@@ -443,6 +471,10 @@ def main() -> None:
         st.caption(
             "Click a pyramid to select it · amber edges mark the selected piece · drag to orbit · scroll to zoom. Red pieces are flagged by the most recent geometry check."
         )
+        if project.tip_trim_mm:
+            st.caption(
+                "Artwork dimensions and collision checks use the original point. The cutting net and calibration measurements include the physical trim."
+            )
         st.markdown(f"#### Selected piece · {selected_id}")
         st.caption(
             f"Row {selected_piece.row + 1}, column {selected_piece.column + 1} · "
@@ -562,13 +594,18 @@ def main() -> None:
             try:
                 with st.spinner("Unfolding faces and fitting glue tabs…"):
                     net = _net(serialized, index, NET_ALGORITHM_VERSION)
-                st.plotly_chart(net_figure(net, draw_ids=project.draw_sample_ids), width="stretch")
+                tip_detail = st.toggle("Zoom in on tip", key="sample_tip_zoom")
+                st.plotly_chart(
+                    net_figure(net, draw_ids=project.draw_sample_ids, tip_detail=tip_detail),
+                    width="stretch",
+                )
+                st.caption(tip_summary(net))
                 st.caption(
                     f"Net bounds {net.metadata['width_mm']:.2f} × {net.metadata['height_mm']:.2f} mm · Green = glue tabs · Gold = dry supports · Blue = score lines"
                 )
                 st.caption(
                     f"Tabs leave at least {net.metadata['tab_edge_clearance_mm']:g} mm from other receiving edges except at the tapered tip. "
-                    f"Shortest seam {net.metadata['apex_seam_length_mm']:.2f} mm · Tip tab setback {project.tip_setback_mm:.2f} mm."
+                    f"Shortest seam {net.metadata['apex_seam_length_mm']:.2f} mm."
                 )
                 st.markdown("**Fold with the scored side facing out**")
                 st.write(folding_steps(net))

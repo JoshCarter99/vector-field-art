@@ -29,7 +29,7 @@ from vector_field_art.calibration_reports import (
     guided_calibration_zip,
 )
 from vector_field_art.models import Artwork
-from vector_field_art.reports import cricut_steps, folding_steps
+from vector_field_art.reports import cricut_steps, folding_steps, tip_summary
 from vector_field_art.svg_export import export_net_svg
 from vector_field_art.unfolding import NET_ALGORITHM_VERSION, Net
 from vector_field_art.visualization import net_figure
@@ -40,7 +40,7 @@ CHECK_LABELS = {
     "scores_fold_clean": "Scores align and fold without cracking",
     "tabs_accessible": "Tabs fit, can be pressed and hold after glue cures",
     "base_flat": "Closed base rests flat after glue cures",
-    "tip_and_seams": "Tip and seams close without gaps or forced distortion",
+    "tip_and_seams": "Tip and seams fit without unintended gaps or forced distortion",
     "direction_correct": "Apex direction matches the design (including handedness)",
 }
 DIMENSION_LABELS = {
@@ -270,6 +270,7 @@ def _prepare(artwork: Artwork, book: CalibrationBook, build_net: NetBuilder) -> 
         st.write(
             "Before folding, measure a complete base edge between its corners. Keep the scored side outside."
         )
+        st.caption(tip_summary(net))
         st.write(folding_steps(net))
         if book.material.mirrored or book.material.score_side == "Back":
             st.warning(
@@ -305,6 +306,15 @@ def _shape_preview(artwork: Artwork, sample: SampleSnapshot) -> None:
     piece = next(piece for piece in artwork.pyramids if piece.id == sample.piece_id)
     vertices = piece.vertices - piece.centre
     triangles = np.asarray(piece.triangles)
+    trim = artwork.project.tip_trim_mm
+    if trim:
+        n = piece.base_side_count
+        vertices = np.vstack((piece.base_vertices, piece.tip_rim(trim))) - piece.centre
+        sides = []
+        for i in range(n):
+            j = (i + 1) % n
+            sides.extend([(i, j, j + n), (i, j + n, i + n)])
+        triangles = np.vstack((sides, triangles[n:]))
     figure = go.Figure(
         go.Mesh3d(
             x=vertices[:, 0],
@@ -325,7 +335,7 @@ def _shape_preview(artwork: Artwork, sample: SampleSnapshot) -> None:
             z=[0, sample.height_mm],
             mode="lines+markers",
             line={"color": "#365e57", "width": 5},
-            text=["Base centre", "Apex"],
+            text=["Base centre", "Rim measurement" if trim else "Apex"],
             hovertemplate="%{text}<extra></extra>",
         )
     )
@@ -372,8 +382,10 @@ def _record(artwork: Artwork, book: CalibrationBook) -> None:
     with st.expander("Expected folded shape and measurement directions"):
         _shape_preview(artwork, sample)
     st.caption(
-        "Relief height is the perpendicular distance from the base plane to the apex, "
-        "not the length of a sloping edge. Leave anything unmeasured blank."
+        "Measure perpendicular to the base up to the highest point on the cut rim. "
+        "Use the centre of the opening for X and Y offsets."
+        if artwork.project.tip_trim_mm
+        else "Measure relief height perpendicular to the base up to the apex. Leave anything unmeasured blank."
     )
     if editing:
         st.info("Revising a saved trial: its previous observations are loaded below.")

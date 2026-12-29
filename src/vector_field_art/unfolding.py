@@ -24,7 +24,7 @@ _AREA_TOL = 1e-7
 _UNION_GRID = 1e-8
 # Bump when geometry or validation rules change; the UI includes this in its
 # net cache key so an older algorithm's result cannot survive a code upgrade.
-NET_ALGORITHM_VERSION = "3-short-seam-wrap-base"
+NET_ALGORITHM_VERSION = "4-independent-tip-controls"
 
 
 class UnfoldingError(ValueError):
@@ -37,7 +37,9 @@ class Net:
 
     ``faces`` contains ``base`` and one ``side_i`` per base edge. The associated
     source vertex indices are recorded in metadata for metric verification.
-    Tabs are keyed by cut seam; score_segments includes face and tab hinges.
+    Faces preserve the ideal source apex, even if the card is trimmed.
+    Use material_faces for the physical net. Score lines can be shorter
+    than the full hinges where the wheel stops before the tip.
     ``outline`` is the single closed cut boundary, represented without a
     repeated endpoint. Exporters close it explicitly.
     """
@@ -47,6 +49,38 @@ class Net:
     score_segments: tuple[tuple[np.ndarray, np.ndarray], ...]
     outline: np.ndarray
     metadata: dict[str, Any]
+
+    @property
+    def material_faces(self) -> dict[str, np.ndarray]:
+        return _trim_faces(self.faces, self.metadata.get("tip_trim_mm", 0.0))
+
+
+def _trim_faces(faces: dict[str, np.ndarray], trim: float) -> dict[str, np.ndarray]:
+    """Join equal-distance marks on each pair of sloping edges with a cut."""
+    if not trim:
+        return faces
+    trimmed = {}
+    for name, face in faces.items():
+        if name == "base":
+            trimmed[name] = face
+            continue
+        apex, a, b = face
+        edges = face[1:] - apex
+        ends = apex + trim * edges / np.linalg.norm(edges, axis=1)[:, None]
+        trimmed[name] = np.array([ends[0], a, b, ends[1]])
+    return trimmed
+
+
+def _radial_score(a: np.ndarray, b: np.ndarray, setback: float) -> tuple[np.ndarray, np.ndarray]:
+    """Shorten a radial score from the fan origin, preserving its direction."""
+    start, end = np.linalg.norm(a), np.linalg.norm(b)
+    if min(start, end) >= setback:
+        return a, b
+    if max(start, end) <= setback + _LENGTH_TOL:
+        raise UnfoldingError("Score setback consumes an entire fold. Reduce the score setback.")
+    if start < end:
+        return b * (setback / end), b
+    return a, a * (setback / start)
 
 
 @dataclass(frozen=True)
@@ -421,7 +455,9 @@ def unfold_pyramid(
     min_tab_width_mm: float = 3.0,
     *,
     tab_edge_clearance_mm: float = 2.0,
-    tip_setback_mm: float = 0.15,
+    tip_setback_mm: float = 0.0,
+    score_setback_mm: float = 0.75,
+    tip_trim_mm: float = 0.0,
 ) -> Net:
     """Return a nonoverlapping square or hexagonal pyramid net with glue tabs.
 
@@ -435,6 +471,8 @@ def unfold_pyramid(
     clearance near the apex. Base tabs wrap onto the outside of the base.
     Two optional small support ears sit inside it and do not need glue.
     All final tab placements must stay separate, even on the same face.
+    Tab, wheel and cut distances are measured along an edge from the
+    original apex. Neither the tab nor the wheel can extend past the cut.
     """
     if (
         not np.isfinite(min_tab_width_mm)
@@ -449,6 +487,12 @@ def unfold_pyramid(
         raise UnfoldingError("Tab edge clearance must be finite and nonnegative.")
     if not np.isfinite(tip_setback_mm) or not 0 <= tip_setback_mm <= 1:
         raise UnfoldingError("Tip tab setback must be between 0 and 1 mm.")
+    if not np.isfinite(score_setback_mm) or not 0 <= score_setback_mm <= 5:
+        raise UnfoldingError("Score setback must be between 0 and 5 mm.")
+    if not np.isfinite(tip_trim_mm) or not 0 <= tip_trim_mm <= 2:
+        raise UnfoldingError("Physical tip trim must be between 0 and 2 mm.")
+    tab_start = max(tip_trim_mm, tip_setback_mm)
+    score_start = max(tip_trim_mm, score_setback_mm)
     vertices = np.asarray(pyramid.vertices, dtype=float)
     if vertices.shape not in ((5, 3), (7, 3)) or not np.isfinite(vertices).all():
         raise UnfoldingError(
@@ -472,6 +516,8 @@ def unfold_pyramid(
         raise UnfoldingError("The base must be a convex counterclockwise polygon.")
 
     radii = np.linalg.norm(vertices[:-1] - vertices[apex_index], axis=1)
+    if tip_trim_mm and radii.min() <= tip_trim_mm + _LENGTH_TOL:
+        raise UnfoldingError("Physical tip trim reaches the base. Reduce the trim.")
     edges = np.linalg.norm(np.roll(vertices[:-1], -1, axis=0) - vertices[:-1], axis=1)
     if np.min(edges) <= _LENGTH_TOL:
         raise UnfoldingError("A base edge has zero length.")
@@ -505,7 +551,8 @@ def unfold_pyramid(
             for k, side in enumerate(order)
         }
 
-        fan = _joined_polygon([Polygon(p) for p in side_faces.values()])
+        material_sides = _trim_faces(side_faces, tip_trim_mm)
+        fan = _joined_polygon([Polygon(p) for p in material_sides.values()])
         if fan is None:
             continue
         fan_options: dict[str, list[_Tab]] = {}
@@ -527,7 +574,7 @@ def unfold_pyramid(
                 [apex_index, (seam - 1) % side_count, seam],
                 tab_edge_clearance_mm,
             ),
-            tip_setback_mm,
+            tab_start,
         ) + _tab_options(
             last_name,
             last,
@@ -544,7 +591,7 @@ def unfold_pyramid(
                 [apex_index, seam, (seam + 1) % side_count],
                 tab_edge_clearance_mm,
             ),
-            tip_setback_mm,
+            tab_start,
         )
         for side in range(side_count):
             name = f"side_{side}"
@@ -588,7 +635,9 @@ def unfold_pyramid(
             unfolded_base[attached_side] = start
             unfolded_base[(attached_side + 1) % side_count] = end
             faces = {**side_faces, "base": unfolded_base}
-            polygons = [Polygon(points) for points in faces.values()]
+            polygons = [Polygon(points) for points in material_sides.values()] + [
+                Polygon(unfolded_base)
+            ]
             if any(
                 a.intersection(b, grid_size=_UNION_GRID).area > _AREA_TOL
                 for a, b in combinations(polygons, 2)
@@ -647,9 +696,12 @@ def unfold_pyramid(
             )
             if best_rank is not None and rank <= best_rank:
                 continue
-            scores = [(np.zeros(2), fan_points[k]) for k in range(1, side_count)]
+            scores = [_radial_score(np.zeros(2), p, score_start) for p in fan_points[1:-1]]
             scores.append((start.copy(), end.copy()))
-            scores.extend(tab.hinge for tab in tabs.values())
+            scores.extend(
+                _radial_score(*tab.hinge, score_start) if name.startswith("apex_") else tab.hinge
+                for name, tab in tabs.items()
+            )
             source_indices = {
                 f"side_{i}": [apex_index, i, (i + 1) % side_count] for i in range(side_count)
             }
@@ -674,6 +726,11 @@ def unfold_pyramid(
                     "apex_seam_vertex": seam,
                     "apex_seam_length_mm": float(radii[seam]),
                     "tip_setback_mm": tip_setback_mm,
+                    "score_setback_mm": score_setback_mm,
+                    "tip_trim_mm": tip_trim_mm,
+                    "tab_start_mm": tab_start,
+                    "fan_score_start_mm": score_start,
+                    "seam_score_start_mm": max(tab_start, score_start),
                     "tab_edge_clearance_scope": "except_shared_hinges_and_apex_taper",
                     "base_closure": "external_wrap",
                     "base_anchor_side": opposite,

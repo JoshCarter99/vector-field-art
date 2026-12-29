@@ -2,12 +2,13 @@
 
 import json
 import re
+from dataclasses import replace
 from itertools import combinations
 from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from vector_field_art.fabrication import validate_net_geometry
@@ -109,8 +110,8 @@ def test_tabs_fit_their_receiving_faces_after_folding(side_count, apex, clearanc
             body = flat_tab
             if seam.startswith("apex_") and side_count in {vertex_id, receiver_ids[next_edge]}:
                 dist = np.linalg.norm(points, axis=1)
-                assert dist.min() == pytest.approx(0.15)
-                body = Polygon(np.asarray(flat_tab.exterior.coords[:-1])[dist > 0.151])
+                assert dist.min() == pytest.approx(0.0, abs=1e-7)
+                body = Polygon(np.asarray(flat_tab.exterior.coords[:-1])[dist > 1e-6])
             assert body.distance(receiver_edge) >= clearance - 1e-6
     # The inset can shorten the hinge at either end; score only the attached
     # boundary, rather than the original longer tab template's fold line.
@@ -124,7 +125,8 @@ def test_tabs_fit_their_receiving_faces_after_folding(side_count, apex, clearanc
         assert Polygon(tab).boundary.buffer(1e-6).covers(score)
         assert host.boundary.buffer(1e-6).covers(score)
         actual_hinge = Polygon(tab).intersection(host, grid_size=1e-8)
-        assert actual_hinge.length == pytest.approx(score.length, abs=1e-6)
+        unscored = 0.75 if seam.startswith("apex_") else 0.0
+        assert actual_hinge.length == pytest.approx(score.length + unscored, abs=1e-6)
     assert net.metadata["folded_tab_fit_verified"] is True
     assert net.metadata["tab_edge_clearance_mm"] == clearance
     assert net.metadata["tab_edge_clearance_verified"] is True
@@ -157,8 +159,9 @@ def test_impossible_tab_clearance_fails_without_relaxing_it(side_count):
 
 
 @pytest.mark.parametrize("side_count", [4, 6])
-def test_svg_uses_millimetres_and_separates_closed_cut_from_open_scores(side_count):
-    net = unfold_pyramid(pyramid(side_count=side_count))
+@pytest.mark.parametrize("trim", [0.0, 0.5])
+def test_svg_uses_millimetres_and_separates_closed_cut_from_open_scores(side_count, trim):
+    net = unfold_pyramid(pyramid(side_count=side_count), tip_trim_mm=trim)
     root = ET.fromstring(export_net_svg(net))
     ns = {"s": "http://www.w3.org/2000/svg"}
     assert root.attrib["width"] == "292.1mm"
@@ -172,6 +175,9 @@ def test_svg_uses_millimetres_and_separates_closed_cut_from_open_scores(side_cou
     assert score.attrib["d"].count("M ") == side_count + len(net.tabs)
     assert root.find(".//s:text", ns) is None
     metadata = json.loads(root.find("s:metadata", ns).text)
+    assert metadata["tip_trim_mm"] == trim
+    assert metadata["tab_start_mm"] == trim
+    assert metadata["score_setback_mm"] == 0.75
     assert metadata["scale"] == 1.0
     assert metadata["mirrored"] is False
     assert metadata["purpose"] == "calibration_only"
@@ -240,7 +246,9 @@ def test_shortest_seam_taper_and_wrapped_closure(side_count, setback):
     for (name, tab), hinge in zip(net.tabs.items(), net.score_segments[side_count:], strict=True):
         if name == f"apex_{shortest}":
             assert np.linalg.norm(tab, axis=1).min() == pytest.approx(setback, abs=1e-7)
-            assert np.linalg.norm(hinge, axis=1).min() == pytest.approx(setback, abs=1e-7)
+            assert np.linalg.norm(hinge, axis=1).min() == pytest.approx(
+                max(0.75, setback), abs=1e-7
+            )
         else:
             assert net.metadata["tab_receivers"][name] == "base"
             if name.startswith("support_"):
@@ -282,3 +290,61 @@ def test_sample_pen_layer_automatically_registered_with_cut_and_score():
         -1,
     ] + 3
     np.testing.assert_allclose(coords, expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("count", [4, 6])
+@pytest.mark.parametrize(
+    "tab,score,trim", [(0, 0.75, 0), (0.4, 0, 0), (0.9, 0.6, 0.3), (0, 0.75, 0.5), (0.3, 0.6, 2.0)]
+)
+def test_independent_tip_distances_and_trimmed_outline(count, tab, score, trim):
+    original = pyramid(apex=(19, -11, 62), radius=25, side_count=count)
+    options = dict(tip_setback_mm=tab, score_setback_mm=score, tip_trim_mm=trim)
+    project = Project(base_shape="hexagon" if count == 6 else "square", **options)
+    net = unfold_pyramid(original, **options)
+    assert validate_net_geometry(original, net, project) == []
+    outline = Polygon(net.outline)
+    panels = net.material_faces
+    combined = unary_union([Polygon(p) for p in [*panels.values(), *net.tabs.values()]])
+    assert outline.symmetric_difference(combined, grid_size=1e-8).area < 1e-5
+    if trim:
+        assert outline.distance(Point(0, 0)) > 0
+        for i in range(count):
+            rim = panels[f"side_{i}"][[0, -1]]
+            np.testing.assert_allclose(np.linalg.norm(rim, axis=1), trim)
+            assert outline.boundary.buffer(1e-6).covers(LineString(rim))
+        untrimmed = unfold_pyramid(original)
+        assert validate_net_geometry(original, replace(net, outline=untrimmed.outline), project)
+    else:
+        assert outline.boundary.distance(Point(0, 0)) < 1e-6
+    radial = np.asarray(net.score_segments[: count - 1])
+    np.testing.assert_allclose(np.linalg.norm(radial[:, 0], axis=1), max(trim, score), atol=1e-7)
+    key = f"apex_{net.metadata['apex_seam_vertex']}"
+    seam = net.score_segments[count + list(net.tabs).index(key)]
+    assert np.linalg.norm(net.tabs[key], axis=1).min() == pytest.approx(max(trim, tab), abs=1e-7)
+    assert np.linalg.norm(seam, axis=1).min() == pytest.approx(max(trim, tab, score), abs=1e-7)
+    for segment in net.score_segments:
+        assert outline.buffer(1e-6).covers(LineString(segment))
+
+
+def test_sample_c_only_shortens_the_radial_scores():
+    piece = pyramid()
+    net = unfold_pyramid(piece)
+    full = unfold_pyramid(piece, score_setback_mm=0)
+    np.testing.assert_array_equal(net.outline, full.outline)
+    for key in net.tabs:
+        np.testing.assert_array_equal(net.tabs[key], full.tabs[key])
+    shortened = [
+        LineString(a).length - LineString(b).length
+        for a, b in zip(full.score_segments, net.score_segments, strict=True)
+    ]
+    assert sorted(shortened) == pytest.approx([0] * (len(shortened) - 6) + [0.75] * 6)
+    assert validate_net_geometry(piece, replace(net, score_segments=full.score_segments), Project())
+
+
+@pytest.mark.parametrize("key,limit", [("tip_trim_mm", 2), ("score_setback_mm", 5)])
+def test_tip_input_bounds(key, limit):
+    for value in (-0.01, limit + 0.01, np.nan, np.inf):
+        with pytest.raises(ValueError):
+            Project(**{key: value})
+        with pytest.raises(UnfoldingError):
+            unfold_pyramid(pyramid(), **{key: value})

@@ -101,6 +101,9 @@ def sheet_metadata(
         "drawing_upper_right_mm": upper.tolist(),
         "piece_ids": [p.piece_id for p in pieces],
         "piece_count": len(pieces),
+        "tip_setback_mm": pieces[0].net.metadata["tip_setback_mm"],
+        "score_setback_mm": pieces[0].net.metadata["score_setback_mm"],
+        "tip_trim_mm": pieces[0].net.metadata["tip_trim_mm"],
         "mirrored": False,
         "operations": {"CUT": "Basic Cut", "SCORE": "Score"}
         | ({"DRAW": "Pen"} if label_settings and label_settings.enabled else {}),
@@ -452,7 +455,7 @@ section{{margin-top:40px;border-top:1px solid #aaa}}p{{overflow-wrap:anywhere}}
 <li>For the front-scored trial, load the finished side up, use the single scoring wheel (01) and leave Mirror off. Fold with the scored side outside.</li>
 <li>Check your actual cardstock covers every contour within the selected mat. Make the physical trial before committing a batch.</li>
 <li>Keep the sheet reference beside the mat. Label each piece on its concealed base before lifting it off the mat if pen labels are disabled. {"Read the pen ID and corner mark on the underside of each base." if label_settings and label_settings.enabled else "These sheets do not plot IDs; transfer the IDs from the reference guide by hand."}</li>
-<li>Glue the tapered tab inside the shortest seam, starting at the tip. If the tab opposite the hinge is split, fold its two outer ears inward without glue, lower the base onto them and wrap the middle tab over the underside. Otherwise close the base with the single opposite tab. Glue all remaining wraps onto the underside and press flat.</li>
+<li>Glue the tapered tab inside the shortest seam, starting at the {"cut rim" if artwork.project.tip_trim_mm else "tip"}. If the tab opposite the hinge is split, fold its two outer ears inward without glue, lower the base onto them and wrap the middle tab over the underside. Otherwise close the base with the single opposite tab. Glue all remaining wraps onto the underside and press flat.</li>
 <li>The chevron identifies a physical base corner, not the tip lean or the text's up direction. Transfer that corner mark to the concealed underside if necessary before closing the base. Match it to the upper-right marked corner on the front assembly map. The unfolded base and underside are viewed from different sides.</li>
 <li>Dry-fit and glue each pyramid. Use <code>pieces.csv</code> and <code>assembly_map.svg</code> to locate its row, column, board centre and tip direction. R001 is the bottom row; columns increase left to right. X/Y are measured from the board's bottom-left, viewed from the front. Assemble a small varied patch before the full board. Download full-size tiled registration templates from the app's Assembly map tab; those front-view templates must not be mirrored with the cutting sheets.</li></ol>
 <p>Usable sheet: {layout.settings.width_mm:g} × {layout.settings.height_mm:g} mm; extra margin {layout.settings.margin_mm:g} mm; spacing {layout.settings.spacing_mm:g} mm. Packing uses tab-inclusive bounding rectangles and may leave unused material.</p>

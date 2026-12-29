@@ -59,6 +59,10 @@ def coordinates(path):
 
 def test_cut_score_paths_match_rigid_placements_without_label_or_border_cuts(batch):
     _, layout, _ = batch
+    _assert_sheet_paths(layout)
+
+
+def _assert_sheet_paths(layout):
     seen = []
     for index in range(layout.sheet_count):
         root = ET.fromstring(export_sheet_svg(layout, index))
@@ -200,3 +204,20 @@ def test_impossible_labels_fail_without_silently_removing_or_shrinking_them(batc
         export_cutting_zip(artwork, layout, report, label_settings=settings)
     root = ET.fromstring(export_sheet_svg(layout, 0, LabelSettings(enabled=False)))
     assert root.find('s:g[@id="DRAW"]', NS) is None
+
+
+def test_trimmed_batch_preserves_setbacks_in_packed_paths(batch):
+    source, _, _ = batch
+    project = source.project.model_copy(
+        update={"tip_setback_mm": 0.2, "score_setback_mm": 1.1, "tip_trim_mm": 0.5}
+    )
+    artwork = build_artwork(project)
+    result = FabricationJob(artwork, SheetSettings(width_mm=160, height_mm=160)).run()
+    assert result["status"] == "Ready to export", result
+    layout = result["layout"]
+    for placement in layout.placements:
+        net = placement.net
+        assert net.metadata["tab_start_mm"] == 0.5
+        assert net.metadata["seam_score_start_mm"] == 1.1
+        assert np.linalg.norm(net.score_segments[0][0]) == pytest.approx(1.1)
+    _assert_sheet_paths(layout)

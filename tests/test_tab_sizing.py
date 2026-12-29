@@ -27,8 +27,8 @@ def _assert_measured_tab_quality(net, minimum=3.0):
     ):
         if seam.startswith("support_"):
             continue
-        hinge_length = float(np.linalg.norm(b - a))
-        along = (b - a) / hinge_length
+        score_length = float(np.linalg.norm(b - a))
+        along = (b - a) / score_length
         outward = np.array([-along[1], along[0]])
         relative = points - a
         if np.mean(relative @ outward) < 0:
@@ -36,6 +36,9 @@ def _assert_measured_tab_quality(net, minimum=3.0):
         local = np.column_stack((relative @ along, relative @ outward))
         polygon = Polygon(local)
         depth = float(local[:, 1].max())
+        hinge_length = np.ptp(local[np.abs(local[:, 1]) < 1e-6, 0])
+        unscored = 0.75 if seam.startswith("apex_") else 0.0
+        assert hinge_length == pytest.approx(score_length + unscored, abs=1e-6)
         average_depth = polygon.area / hinge_length
         extent = max(hinge_length, np.ptp(local[:, 0])) * 3
         # A narrow peak or a broad patch floating away from the hinge is not
@@ -102,8 +105,8 @@ def _assert_folded_clearance(pyramid, net, clearance=2.0):
             body = flat_tab
             if seam.startswith("apex_") and pyramid.apex_index in {vertex, receiver_ids[j]}:
                 dist = np.linalg.norm(tab, axis=1)
-                assert dist.min() == pytest.approx(0.15)
-                body = Polygon(np.asarray(flat_tab.exterior.coords[:-1])[dist > 0.151])
+                assert dist.min() == pytest.approx(0.0, abs=1e-7)
+                body = Polygon(np.asarray(flat_tab.exterior.coords[:-1])[dist > 1e-6])
             assert body.distance(edge) >= clearance - 1e-6
 
 

@@ -228,3 +228,15 @@ def test_recommendations_select_real_extremes_without_inventing_upright_samples(
     assert actual == expected
     for recommendation in recommendations:
         assert recommendation.piece_id == artwork.pyramids[recommendation.index].id
+
+
+def test_trimmed_calibration_uses_highest_rim_and_opening_centre():
+    artwork = build_artwork(Project(tip_trim_mm=0.5))
+    piece = next(p for p in artwork.pyramids if p.id == "R008-C004")
+    net = unfold_pyramid(piece, tip_trim_mm=0.5)
+    sample = make_sample(artwork, net)
+    rim = piece.tip_rim(0.5)
+    np.testing.assert_allclose(np.linalg.norm(rim - piece.apex, axis=1), 0.5)
+    assert sample.height_mm == pytest.approx(rim[:, 2].max() - piece.centre[2])
+    assert sample.height_mm < piece.displacement[2]
+    assert (sample.dx_mm, sample.dy_mm) == pytest.approx((rim.mean(axis=0) - piece.centre)[:2])

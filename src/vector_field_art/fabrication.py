@@ -49,6 +49,20 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
         or hinge_id not in range(n)
     ):
         return ["Invalid seam or base hinge."]
+    trim = project.tip_trim_mm
+    tab_start = max(trim, project.tip_setback_mm)
+    score_start = max(trim, project.score_setback_mm)
+    seam_start = max(tab_start, score_start)
+    tip_settings = {
+        "tip_setback_mm": project.tip_setback_mm,
+        "score_setback_mm": project.score_setback_mm,
+        "tip_trim_mm": trim,
+        "tab_start_mm": tab_start,
+        "fan_score_start_mm": score_start,
+        "seam_score_start_mm": seam_start,
+    }
+    if any(net.metadata.get(key) != value for key, value in tip_settings.items()):
+        errors.append("Tip setbacks or trim differ from the current project.")
     lengths = np.linalg.norm(piece.base_vertices - piece.apex, axis=1)
     if lengths[seam_id] > lengths.min() + 1e-6:
         errors.append("The lateral seam must be on the shortest edge.")
@@ -79,6 +93,16 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
                 errors.append(f"{name}: unfolded lengths differ from the source pyramid.")
         if errors:
             return errors
+        if trim:
+            boundary = Polygon(net.outline).boundary.buffer(1e-6)
+            for name, face in net.faces.items():
+                if name == "base":
+                    continue
+                apex = face[indices[name].index(n)]
+                rays = np.delete(face, indices[name].index(n), axis=0) - apex
+                rim = apex + trim * rays / np.linalg.norm(rays, axis=1)[:, None]
+                if not boundary.covers(LineString(rim)):
+                    return [f"{name}: missing physical tip cut."]
         hinges = []
         for first, second in combinations(sorted(expected), 2):
             shared = set(indices[first]) & set(indices[second])
@@ -88,6 +112,8 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
             a = np.array([net.faces[first][indices[first].index(i)] for i in shared_ids])
             b = np.array([net.faces[second][indices[second].index(i)] for i in shared_ids])
             if np.allclose(a, b, atol=1e-6, rtol=0):
+                if shared_ids[1] == n:
+                    a[1] += (a[0] - a[1]) * (score_start / lengths[shared_ids[0]])
                 hinges.append(LineString(a))
         folded: dict[str, list[Polygon]] = {}
         for seam, tab in net.tabs.items():
@@ -143,11 +169,19 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
             body = polygon
             lateral = seam not in tab_sides
             if lateral:
+                if trim:
+                    apex = face_points[receiver_ids.index(n)]
+                    base = np.delete(face_points, receiver_ids.index(n), axis=0)
+                    rays = base - apex
+                    rim = apex + trim * rays / np.linalg.norm(rays, axis=1)[:, None]
+                    remaining = Polygon([rim[0], *base, rim[1]])
+                    if not remaining.buffer(1e-6).covers(polygon):
+                        errors.append(f"{seam}: folded tab protrudes through the trimmed tip.")
                 # Only the taper point may enter the inset beside the apex.
                 # Its distance from the apex is measured along the host edge.
                 target = (
                     net.faces[host][host_ids.index(n)]
-                    + (along2 if start_id == n else -along2) * project.tip_setback_mm
+                    + (along2 if start_id == n else -along2) * tab_start
                 )
                 is_tip = np.linalg.norm(tab - target, axis=1) < 1e-6
                 if is_tip.sum() != 1 or len(tab) < 4:
@@ -176,9 +210,12 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
                 on_fold = local[np.abs(local[:, 1]) < 1e-6, 0]
                 if len(on_fold) < 2:
                     return [f"{seam}: missing tab hinge."]
-                hinges.append(
-                    LineString([start + along2 * on_fold.min(), start + along2 * on_fold.max()])
-                )
+                low, high = on_fold.min(), on_fold.max()
+                if start_id == n:
+                    low = seam_start
+                elif end_id == n:
+                    high = lengths[seam_id] - seam_start
+                hinges.append(LineString([start + along2 * low, start + along2 * high]))
                 left, right = (
                     max(bottom.bounds[0], top.bounds[0]),
                     min(bottom.bounds[2], top.bounds[2]),
@@ -200,7 +237,7 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
             or not joined_scores.buffer(1e-6).covers(expected_scores)
             or abs(sum(s.length for s in actual_scores) - expected_scores.length) > 1e-4
         ):
-            errors.append("Score paths must cover each actual face and tab hinge exactly once.")
+            errors.append("Score paths must cover the intended part of each hinge exactly once.")
     except (KeyError, IndexError, ValueError, StopIteration, FloatingPointError) as error:
         errors.append(f"The net could not be verified: {error}")
     return errors
@@ -362,6 +399,8 @@ class FabricationJob:
                         min_tab_width_mm=project.min_tab_width_mm,
                         tab_edge_clearance_mm=project.tab_edge_clearance_mm,
                         tip_setback_mm=project.tip_setback_mm,
+                        score_setback_mm=project.score_setback_mm,
+                        tip_trim_mm=project.tip_trim_mm,
                     )
                     errors = validate_net_geometry(piece, net, project)
                     if errors:

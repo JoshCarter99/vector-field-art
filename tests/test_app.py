@@ -221,7 +221,12 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     widget(app, "number_input", "Height scale (mm)").set_value(30.0)
     widget(app, "number_input", "Tab edge clearance (mm)").set_value(3.5)
     assert widget(app, "checkbox", "Draw IDs on sample bases").value
+    assert widget(app, "number_input", "Tip tab setback (mm)").value == 0.0
+    assert widget(app, "number_input", "Score setback (mm)").value == 0.75
+    assert widget(app, "number_input", "Physical tip trim (mm)").value == 0.0
     widget(app, "number_input", "Tip tab setback (mm)").set_value(0.2)
+    widget(app, "number_input", "Score setback (mm)").set_value(0.8)
+    widget(app, "number_input", "Physical tip trim (mm)").set_value(0.4)
     widget(app, "selectbox", "Tab sizing").select("Manual")
     widget(app, "number_input", "Manual target tab depth (mm)").set_value(8.0)
     widget(app, "number_input", "Minimum usable tab depth (mm)").set_value(3.0)
@@ -236,6 +241,8 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     assert json.loads(app.session_state["project_json"])["tab_edge_clearance_mm"] == 3.5
     saved = json.loads(app.session_state["project_json"])
     assert saved["tip_setback_mm"] == 0.2
+    assert saved["score_setback_mm"] == 0.8
+    assert saved["tip_trim_mm"] == 0.4
     assert (saved["tab_sizing"], saved["tab_width_mm"], saved["min_tab_width_mm"]) == (
         "manual",
         8,
@@ -259,6 +266,11 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     assert {"Download calibration SVG", "Download sample with instructions"} <= download_labels(app)
     assert any("physical assembly" in message.value for message in app.warning)
     assert app.session_state["sample_key"][0] == report_hash
+    widget(app, "toggle", "Zoom in on tip").set_value(True).run()
+    assert not app.exception and not app.error
+    assert any(
+        "Glue tab 0.40 mm" in c.value and "Face scores 0.80 mm" in c.value for c in app.caption
+    )
     assert any("at least 3.5 mm" in message.value for message in app.caption)
     assert any(
         "Folded tabs checked: no overlaps in their final positions." in message.value

@@ -407,9 +407,12 @@ def artwork_figure(
     return figure
 
 
-def net_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
+def net_figure(net: Net, *, draw_ids: bool = True, tip_detail: bool = False) -> go.Figure:
     figure = go.Figure()
-    for kind, polygons, fill in [("Face", net.faces, "#e3e2d8"), ("Glue tab", net.tabs, "#afc4b4")]:
+    for kind, polygons, fill in [
+        ("Face", net.material_faces, "#e3e2d8"),
+        ("Glue tab", net.tabs, "#afc4b4"),
+    ]:
         for name, polygon in polygons.items():
             closed = np.vstack((polygon, polygon[0]))
             figure.add_trace(
@@ -418,7 +421,7 @@ def net_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
                     y=closed[:, 1],
                     fill="toself",
                     fillcolor="#e8b857" if name.startswith("support_") else fill,
-                    line={"color": "#aaa99d", "width": 0.6},
+                    line={"color": "#aaa99d", "width": 0 if tip_detail else 0.6},
                     mode="lines",
                     name="Dry support · fold inside"
                     if name.startswith("support_")
@@ -428,7 +431,7 @@ def net_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
                 )
             )
     label = make_net_label(net, LabelSettings(enabled=draw_ids))
-    if label:
+    if label and not tip_detail:
         strokes = np.vstack([np.vstack((path, [np.nan, np.nan])) for path in label.paths])
         figure.add_trace(
             go.Scatter(
@@ -463,6 +466,24 @@ def net_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
             name="Score",
         )
     )
+    if tip_detail:
+        extent = 1.6 * max(0.6, net.metadata["seam_score_start_mm"])
+        figure.update_xaxes(range=[-extent, extent], constrain="domain")
+        figure.update_yaxes(range=[-extent, extent], constrain="domain")
+        figure.add_trace(
+            go.Scatter(
+                x=[0],
+                y=[0],
+                mode="markers",
+                name="Original point",
+                marker={
+                    "symbol": "cross-thin",
+                    "size": 10,
+                    "line": {"color": "#794621", "width": 1.5},
+                },
+                hoverinfo="name",
+            )
+        )
     figure.update_layout(
         height=550,
         paper_bgcolor="#f6f4ef",
