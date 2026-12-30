@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from vector_field_art.collision import validate_artwork
 from vector_field_art.fields import evaluate_expression
 from vector_field_art.geometry import build_artwork
 from vector_field_art.models import Project
@@ -78,6 +79,73 @@ def test_all_presets_build_and_reapply_without_compounding(name):
     artwork = build_artwork(project)
     assert len(artwork.pyramids) == 697
     assert preset.apply(project) == project
+
+
+@pytest.mark.parametrize("name, minimum", [("Diagonal Swell", 33), ("Chevron Cascade", 34)])
+def test_relief_presets_keep_their_height_range_and_clear_the_default_board(name, minimum):
+    project = FIELD_PRESETS[name].apply(Project())
+    artwork = build_artwork(project)
+    dx, dy, height = np.array([p.displacement for p in artwork.pyramids]).T
+    assert height.min() == pytest.approx(minimum, abs=0.1)
+    assert height.max() == pytest.approx(89, abs=0.1)
+    assert dx.min() < -25 and dx.max() > 50
+    assert np.hypot(dx, dy).max() > 75
+    assert artwork.metrics["max_lean_deg"] > 40
+    for edge in ("left", "right", "bottom", "top"):
+        assert artwork.metrics[f"overhang_{edge}_mm"] == 0
+    report = validate_artwork(artwork, project.clearance_mm, max_seconds=60)
+    assert report.completed and not report.issues
+
+
+@pytest.mark.parametrize("width, columns", [(889, 21), (1270, 29)])
+def test_diagonal_swell_has_straight_30_degree_ridges_and_one_trough(width, columns):
+    project = FIELD_PRESETS["Diagonal Swell"].apply(Project(board_width_mm=width, columns=columns))
+    artwork = build_artwork(project)
+    # Project each base along a physical 30° line onto the horizontal midline.
+    x, y = artwork.grid.centres[:, :2].T
+    midline = 2 * (x - (y - project.board_height_mm / 2) / np.sqrt(3)) / width - 1
+    expected = evaluate_expression(project.fz, midline, np.zeros_like(y))
+    np.testing.assert_allclose([p.raw_vector[2] for p in artwork.pyramids], expected, atol=1e-12)
+
+    samples = np.linspace(-1, 1, 501)
+    heights = evaluate_expression(project.fz, samples, np.zeros_like(samples))
+    turns = np.diff(np.sign(np.diff(heights)))
+    assert list(turns[turns != 0]) == [-2, 2, -2]
+
+    dx, dy, dz = np.array([p.displacement for p in artwork.pyramids]).T
+    trough = dz < 49
+    assert trough.any() and np.all(dy[trough] < 0)
+    assert np.hypot(dx[trough], dy[trough]).max() == pytest.approx(68.8, abs=0.25)
+    assert (x + dx).min() > 0
+    assert (y + dy).min() > 0
+    np.testing.assert_allclose(dx[trough] * np.sqrt(3), dy[trough], atol=1e-10)
+
+
+def test_cascade_crest_spacing_and_width():
+    project = FIELD_PRESETS["Chevron Cascade"].project
+    axis = np.linspace(-1, 1, 2001)
+    centre = np.zeros_like(axis)
+    profile = evaluate_expression(project.fz, centre, axis)
+    crests = axis[1:-1][np.diff(np.sign(np.diff(profile))) < 0]
+    # Compare the spacing and opening as fractions of the full board dimensions.
+    assert len(crests) == 2
+    assert (crests[1] - crests[0]) / 2 == pytest.approx(0.546, abs=0.002)
+    across = evaluate_expression(project.fz, axis, centre)
+    arms = axis[1:-1][np.diff(np.sign(np.diff(across))) < 0]
+    assert arms[arms > 0].min() == pytest.approx(0.36, abs=0.005)
+
+
+def test_cascade_is_symmetric_and_turns_left_in_troughs_and_right_at_crests():
+    project = FIELD_PRESETS["Chevron Cascade"].project
+    x, y = np.meshgrid(np.linspace(0, 0.95, 31), np.linspace(-1, 1, 101))
+    for expr in (project.fx, project.fy, project.fz):
+        np.testing.assert_allclose(
+            evaluate_expression(expr, x, y), evaluate_expression(expr, -x, y)
+        )
+    height = evaluate_expression(project.fz, x, y)
+    dx = evaluate_expression(project.fx, x, y)
+    assert np.all(dx[height < 0.02] < 0)
+    assert np.all(dx[height > 0.98] > 0)
 
 
 @pytest.mark.parametrize(

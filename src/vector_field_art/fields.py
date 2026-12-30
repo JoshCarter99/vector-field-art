@@ -9,7 +9,7 @@ from collections.abc import Callable
 import numpy as np
 
 MAX_EXPRESSION_LENGTH = 500
-MAX_AST_NODES = 128
+MAX_AST_NODES = 160
 MAX_AST_DEPTH = 24
 MAX_SAMPLES = 5000
 MAX_VALUE = 1_000_000.0
@@ -43,10 +43,13 @@ class FieldExpressionError(ValueError):
         self.indices = indices
 
 
-def evaluate_expression(expr: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+def evaluate_expression(
+    expr: str, x: np.ndarray, y: np.ndarray, *, aspect: float = 1.0
+) -> np.ndarray:
     """Evaluate allowed arithmetic over broadcast-compatible finite coordinates.
 
-    Constants broadcast to the coordinate shape. Resource limits also apply to
+    Aspect is the board width divided by its height. Constants broadcast to
+    the coordinate shape. Resource limits also apply to
     intermediate values, so cancellation cannot hide a numerical overflow.
     """
     if not isinstance(expr, str) or not expr.strip():
@@ -62,6 +65,7 @@ def evaluate_expression(expr: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     if xs.size == 0 or xs.size > MAX_SAMPLES:
         raise FieldExpressionError(f"Evaluate between 1 and {MAX_SAMPLES} samples at a time.")
     shape = xs.shape
+    names = {"x": xs, "y": ys, "aspect": aspect, "pi": np.pi, "e": np.e}
 
     def checked(value: object) -> np.ndarray:
         try:
@@ -98,9 +102,9 @@ def evaluate_expression(expr: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             return checked(node.value)
         if isinstance(node, ast.Name):
-            if node.id in {"x", "y", "pi", "e"}:
-                return checked({"x": xs, "y": ys, "pi": np.pi, "e": np.e}[node.id])
-            raise FieldExpressionError(f"Unknown name '{node.id}'. Use x, y, pi or e.")
+            if node.id in names:
+                return checked(names[node.id])
+            raise FieldExpressionError(f"Unknown name '{node.id}'. Use x, y, aspect, pi or e.")
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             value = evaluate(node.operand, depth + 1)
             return checked(-value if isinstance(node.op, ast.USub) else value)

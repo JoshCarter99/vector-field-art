@@ -17,7 +17,7 @@ import numpy as np
 from shapely import set_precision, snap, union_all
 from shapely.geometry import LineString, MultiPoint, Polygon, box
 
-from .models import Pyramid
+from .models import DEFAULT_TIP_TRIM_MM, Pyramid
 
 _LENGTH_TOL = 1e-6
 _AREA_TOL = 1e-7
@@ -608,7 +608,7 @@ def unfold_pyramid(
     tab_edge_clearance_mm: float = 2.0,
     tip_setback_mm: float = 0.0,
     score_setback_mm: float = 0.75,
-    tip_trim_mm: float = 0.0,
+    tip_trim_mm: float = DEFAULT_TIP_TRIM_MM,
     base_style: str = "classic",
     base_inset_mm: float = 0.0,
 ) -> Net:

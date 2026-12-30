@@ -53,7 +53,7 @@ def test_faces_tabs_and_cut_outline_are_consistent(side_count):
     expected_seams.add(f"apex_{net.metadata['apex_seam_vertex']}")
     assert set(net.tabs) == expected_seams | supports
     assert min(net.metadata["tab_widths_mm"].values()) >= 1.5
-    pieces = [Polygon(p) for p in [*net.faces.values(), *net.tabs.values()]]
+    pieces = [Polygon(p) for p in [*net.material_faces.values(), *net.tabs.values()]]
     for a, b in combinations(pieces, 2):
         assert a.intersection(b, grid_size=1e-8).area < 1e-7
     combined = unary_union(pieces)
@@ -69,7 +69,7 @@ def test_faces_tabs_and_cut_outline_are_consistent(side_count):
 @pytest.mark.parametrize("clearance", [2.0, 3.5])
 def test_tabs_fit_their_receiving_faces_after_folding(side_count, apex, clearance):
     original = pyramid(apex, side_count=side_count)
-    net = unfold_pyramid(original, tab_edge_clearance_mm=clearance)
+    net = unfold_pyramid(original, tab_edge_clearance_mm=clearance, tip_trim_mm=0.0)
     for seam, points in net.tabs.items():
         host = net.metadata["tab_hosts"][seam]
         receiver = net.metadata["tab_receivers"][seam]
@@ -140,8 +140,11 @@ def test_unusable_geometry_and_tab_dimensions_fail_explicitly():
         unfold_pyramid(pyramid((0, 0, 0)))
     with pytest.raises(UnfoldingError, match="Tab widths"):
         unfold_pyramid(pyramid(), tab_width_mm=1, min_tab_width_mm=1.5)
+    tiny = pyramid((0, 0, 0.2), radius=0.1)
+    with pytest.raises(UnfoldingError, match="Physical tip trim reaches the base"):
+        unfold_pyramid(tiny)
     with pytest.raises(UnfoldingError, match="No nonoverlapping"):
-        unfold_pyramid(pyramid((0, 0, 0.2), radius=0.1))
+        unfold_pyramid(tiny, tip_trim_mm=0.0)
     with pytest.raises(UnfoldingError, match="four or six"):
         unfold_pyramid(pyramid(side_count=5))
 
@@ -232,8 +235,12 @@ def test_export_rejects_invalid_sheet_margins(margin):
 @pytest.mark.parametrize("setback", [0.0, 0.15, 0.27])
 def test_shortest_seam_taper_and_wrapped_closure(side_count, setback):
     original = pyramid(apex=(19, -11, 62), radius=25.0, side_count=side_count)
-    project = Project(base_shape="hexagon" if side_count == 6 else "square", tip_setback_mm=setback)
-    net = unfold_pyramid(original, tip_setback_mm=setback)
+    project = Project(
+        base_shape="hexagon" if side_count == 6 else "square",
+        tip_setback_mm=setback,
+        tip_trim_mm=0.0,
+    )
+    net = unfold_pyramid(original, tip_setback_mm=setback, tip_trim_mm=0.0)
     assert validate_net_geometry(original, net, project) == []
     assert validate_net_geometry(original, net, project.model_copy(update={"tip_setback_mm": 0.5}))
     distances = np.linalg.norm(original.base_vertices - original.apex, axis=1)
@@ -312,7 +319,7 @@ def test_independent_tip_distances_and_trimmed_outline(count, tab, score, trim):
             rim = panels[f"side_{i}"][[0, -1]]
             np.testing.assert_allclose(np.linalg.norm(rim, axis=1), trim)
             assert outline.boundary.buffer(1e-6).covers(LineString(rim))
-        untrimmed = unfold_pyramid(original)
+        untrimmed = unfold_pyramid(original, tip_trim_mm=0.0)
         assert validate_net_geometry(original, replace(net, outline=untrimmed.outline), project)
     else:
         assert outline.boundary.distance(Point(0, 0)) < 1e-6
@@ -326,9 +333,11 @@ def test_independent_tip_distances_and_trimmed_outline(count, tab, score, trim):
         assert outline.buffer(1e-6).covers(LineString(segment))
 
 
-def test_sample_c_only_shortens_the_radial_scores():
+def test_default_trim_and_score_gap():
     piece = pyramid()
     net = unfold_pyramid(piece)
+    assert net.metadata["tip_trim_mm"] == Project().tip_trim_mm == 0.3
+    assert validate_net_geometry(piece, net, Project()) == []
     full = unfold_pyramid(piece, score_setback_mm=0)
     np.testing.assert_array_equal(net.outline, full.outline)
     for key in net.tabs:
@@ -337,7 +346,7 @@ def test_sample_c_only_shortens_the_radial_scores():
         LineString(a).length - LineString(b).length
         for a, b in zip(full.score_segments, net.score_segments, strict=True)
     ]
-    assert sorted(shortened) == pytest.approx([0] * (len(shortened) - 6) + [0.75] * 6)
+    assert sorted(shortened) == pytest.approx([0] * (len(shortened) - 6) + [0.45] * 6)
     assert validate_net_geometry(piece, replace(net, score_segments=full.score_segments), Project())
 
 

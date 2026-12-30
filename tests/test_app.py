@@ -78,6 +78,8 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
         "Double Slit - Wavefronts",
         "Crossing Seas - Shoals",
         "Resonant Membrane - Trio",
+        "Diagonal Swell",
+        "Chevron Cascade",
     ]
     assert widget(app, "selectbox", "Field preset").options == expected
     original = app.session_state["project_json"]
@@ -223,7 +225,7 @@ def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
     assert widget(app, "checkbox", "Draw IDs on sample bases").value
     assert widget(app, "number_input", "Tip tab setback (mm)").value == 0.0
     assert widget(app, "number_input", "Score setback (mm)").value == 0.75
-    assert widget(app, "number_input", "Physical tip trim (mm)").value == 0.0
+    assert widget(app, "number_input", "Physical tip trim (mm)").value == 0.3
     widget(app, "number_input", "Tip tab setback (mm)").set_value(0.2)
     widget(app, "number_input", "Score setback (mm)").set_value(0.8)
     widget(app, "number_input", "Physical tip trim (mm)").set_value(0.4)

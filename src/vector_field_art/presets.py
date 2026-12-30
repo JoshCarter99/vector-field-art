@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from importlib.resources import files
+from math import sqrt
 
 from vector_field_art.models import Project
 
@@ -39,6 +40,57 @@ class FieldPreset:
         return Project.model_validate(current.model_dump() | updates)
 
 
+def _relief_presets() -> tuple[FieldPreset, FieldPreset]:
+    """Compose editable field expressions at their final physical scales."""
+    # Express both axes in board-width units so dx/dy = tan(30°) in millimetres.
+    # Expand the phase to keep the repeated terms within the expression budget.
+    diagonal = f"5.05*x-{5.05 / sqrt(3)}*y/aspect+0.606"
+    swell = f"0.29-0.71*cos({diagonal})"
+    turn = f"x*(1.38-0.53*y)+0.09+0.85*sin({diagonal})"
+    # Only the crests fan out. The signed trough offset follows the downward
+    # tangent, so tapering the crest at an edge cannot turn a trough tip.
+    crest = f"maximum(0,{swell})"
+    trough_gain = 1.95
+    # Limit the whole vector together near the left and bottom edges. The
+    # coefficients project the available distance on a 50-inch-high board
+    # onto the trough tangent, rounded down for a small edge allowance.
+    edge = "minimum(7.7*aspect*(1+x),4.45*(1+y))"
+    trough = f"maximum(-{edge},minimum(0,{swell}))"
+    # An even function of x rounds the U and varies its curvature with y.
+    # Horizontal lean follows height, while vertical lean turns between extrema.
+    cascade = "5.75*(y+0.4-(2.70+0.68*y*(1-x*x))*(sqrt(x*x+0.1296)-0.36))"
+    # Shorten both components together where the steeper arms crowd the tips.
+    reach = "(0.83+0.17*exp(-14*x*x))"
+    return (
+        FieldPreset(
+            Project(
+                name="Diagonal Swell",
+                fx=f"{crest}*sin({turn})*(1-x**6)+{trough}*{trough_gain / 2}",
+                fy=f"{crest}*cos({turn})*(1-y**8)+{trough}*{trough_gain * sqrt(3) / 2}",
+                fz=f"0.5-0.5*cos({diagonal})",
+                horizontal_scale_mm=84,
+                height_scale_mm=56,
+                height_offset_mm=33,
+            ),
+            "Straight crests run 30° from vertical. The trough tips lean strongly "
+            "down and left, easing back at the board edges.",
+        ),
+        FieldPreset(
+            Project(
+                name="Chevron Cascade",
+                fx=f"((0.27+0.60*cos({cascade}))*(1-0.70*x*x)-0.20*x*x)*{reach}",
+                fy=f"-(0.78-0.15*y)*sin({cascade})*(1-y**8)*(1-0.57*x*x)*{reach}",
+                fz=f"0.5+0.5*cos({cascade})",
+                horizontal_scale_mm=86,
+                height_scale_mm=55,
+                height_offset_mm=34,
+            ),
+            "Closely spaced, symmetric U-shaped waves change width down the board. Tips turn "
+            "left in the troughs and right along the crests.",
+        ),
+    )
+
+
 def _load_presets() -> dict[str, FieldPreset]:
     presets = {
         "Swirl": FieldPreset(
@@ -64,6 +116,8 @@ def _load_presets() -> dict[str, FieldPreset]:
             physics=record.get("physics", ""),
             source=record.get("source", ""),
         )
+    for preset in _relief_presets():
+        presets[preset.project.name] = preset
     return presets
 
 

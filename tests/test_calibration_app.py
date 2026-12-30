@@ -188,7 +188,9 @@ def test_changed_design_cannot_record_against_an_old_prepared_sample():
     step(app, 1)
     new_sample = prepare(app)
     assert new_sample.project_hash != sample.project_hash
-    assert new_sample.height_mm == 35.0
+    # For an upright regular hexagon the base radius equals the edge length.
+    edge_length = (35.0**2 + new_sample.base_edge_mm**2) ** 0.5
+    assert new_sample.height_mm == pytest.approx(35.0 * (1 - 0.3 / edge_length))
     assert all(
         widget(app, "number_input", label).value is None for label in DIMENSION_LABELS.values()
     )

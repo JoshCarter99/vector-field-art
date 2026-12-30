@@ -10,6 +10,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MM_PER_INCH = 25.4
+DEFAULT_TIP_TRIM_MM = 0.3
 
 
 class Project(BaseModel):
@@ -44,7 +45,7 @@ class Project(BaseModel):
     draw_sample_ids: bool = True
     tip_setback_mm: float = Field(default=0.0, ge=0, le=1)
     score_setback_mm: float = Field(default=0.75, ge=0, le=5)
-    tip_trim_mm: float = Field(default=0.0, ge=0, le=2)
+    tip_trim_mm: float = Field(default=DEFAULT_TIP_TRIM_MM, ge=0, le=2)
     allow_overhang: bool = False
 
     @property

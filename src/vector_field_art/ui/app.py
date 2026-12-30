@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from vector_field_art.collision import validate_artwork
 from vector_field_art.geometry import build_artwork, piece_records
-from vector_field_art.models import MM_PER_INCH, Project
+from vector_field_art.models import DEFAULT_TIP_TRIM_MM, MM_PER_INCH, Project
 from vector_field_art.presets import FIELD_PRESETS
 from vector_field_art.reports import (
     base_summary,
@@ -241,7 +241,7 @@ def _editor() -> Project | None:
                 step=0.25,
             )
             st.markdown("**Vector field**")
-            st.caption("x and y span −1 to +1 across the board. Use ** for powers.")
+            st.caption("x and y span −1 to +1. aspect is board width ÷ height. Use ** for powers.")
             fx = st.text_input("Fx — horizontal direction", project.fx)
             fy = st.text_input("Fy — vertical direction on board", project.fy)
             fz = st.text_input("Fz — relief from board", project.fz)
@@ -335,7 +335,8 @@ def _editor() -> Project | None:
                 )
                 st.markdown("**Pyramid tip**")
                 st.caption(
-                    "Sample C · 0 mm tab setback, 0.75 mm score setback, 0 mm trim. "
+                    "New projects start with 0 mm tab setback, 0.75 mm score setback "
+                    f"and {DEFAULT_TIP_TRIM_MM:.2f} mm trim. "
                     "Measure along the sloping edges from the original point."
                 )
                 tip_setback = st.number_input(

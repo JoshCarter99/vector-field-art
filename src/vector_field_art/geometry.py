@@ -40,10 +40,11 @@ def build_artwork(project: Project) -> Artwork:
     grid = generate_grid(project)
     x = 2 * grid.centres[:, 0] / project.board_width_mm - 1
     y = 2 * grid.centres[:, 1] / project.board_height_mm - 1
+    aspect = project.board_width_mm / project.board_height_mm
     components = []
     for name, expression in (("Fx", project.fx), ("Fy", project.fy), ("Fz", project.fz)):
         try:
-            components.append(evaluate_expression(expression, x, y))
+            components.append(evaluate_expression(expression, x, y, aspect=aspect))
         except FieldExpressionError as exc:
             affected = (
                 f" Affected pieces: {_piece_list(grid.ids, exc.indices)}." if exc.indices else ""
