@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 import plotly.graph_objects as go
 
-from .labels import LabelSettings, folded_base_tabs, make_net_label
+from .labels import LabelSettings, folded_base_tabs, folded_label_paths, make_net_label
 from .models import Artwork, Pyramid
 from .unfolding import Net
 
@@ -441,7 +441,9 @@ def folded_base_figure(net: Net, *, draw_ids: bool = True) -> go.Figure:
     label = make_net_label(net, LabelSettings(enabled=draw_ids))
     if label:
         trace(
-            np.vstack([np.vstack((path, [np.nan, np.nan])) for path in label.paths]),
+            np.vstack(
+                [np.vstack((path, [np.nan, np.nan])) for path in folded_label_paths(net, label)]
+            ),
             label.piece_id,
             "#172f38",
         )
@@ -467,10 +469,16 @@ def net_figure(net: Net, *, draw_ids: bool = True, tip_detail: bool = False) -> 
                     x=closed[:, 0],
                     y=closed[:, 1],
                     fill="toself",
-                    fillcolor="#e8b857" if name.startswith("support_") else fill,
+                    fillcolor="#ffdb91"
+                    if name == "partition"
+                    else "#e8b857"
+                    if name.startswith("support_")
+                    else fill,
                     line={"color": "#aaa99d", "width": 0 if tip_detail else 0.6},
                     mode="lines",
-                    name="Dry support · fold inside"
+                    name="Diagonal brace · keep dry"
+                    if name == "partition"
+                    else "Dry support · fold inside"
                     if name.startswith("support_")
                     else f"{kind} · {name}",
                     hoverinfo="name",

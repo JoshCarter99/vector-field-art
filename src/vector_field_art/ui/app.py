@@ -148,7 +148,7 @@ def _preview_base(
 
 def _editor() -> Project | None:
     if "project_json" not in st.session_state:
-        _use_project(Project(base_style="mounting"))
+        _use_project(Project(base_style="jigsaw", base_inset_mm=1.0))
     project = Project.model_validate_json(st.session_state["project_json"])
     fixed = project.tips_mm is not None
     version = st.session_state["editor_version"]
@@ -319,7 +319,7 @@ def _editor() -> Project | None:
                     "Tab sizing",
                     ["Automatic", "Manual"],
                     index=0 if project.tab_sizing == "auto" else 1,
-                    help="Automatic targets 20% of the median base edge, bounded to 6–12 mm, or a higher minimum usable depth. These are starting values for a physical test, not a glue-strength guarantee.",
+                    help="Automatic targets 5 mm for the jigsaw brace foot or 20% of the median base edge within 6–12 mm for other styles, subject to the minimum depth. These are starting values for a physical test, not a glue-strength guarantee.",
                 )
                 tab_width = st.number_input(
                     "Manual target tab depth (mm)",
@@ -349,19 +349,25 @@ def _editor() -> Project | None:
                     help="Clearance around the main seam glue patch and classic wraps. Pointed wraps and seam tapers can reach the corners.",
                 )
                 st.markdown("**Base closure**")
+                styles = {
+                    "jigsaw": "Jigsaw · diagonal brace + wide final tab",
+                    "mounting": "Pointed mounting tabs",
+                    "classic": "Classic short tabs",
+                }
                 base_style = st.selectbox(
                     "Base tabs",
-                    ["mounting", "classic"],
-                    index=0 if project.base_style == "mounting" else 1,
-                    format_func=lambda style: (
-                        "Pointed mounting tabs" if style == "mounting" else "Classic short tabs"
-                    ),
-                    help="Pointed wraps reach the corners and aim towards the centre. Tab depth and edge clearance settings apply to the side seam. Small bases may fit fewer dry supports.",
+                    list(styles),
+                    index=list(styles).index(project.base_style),
+                    format_func=styles.__getitem__,
+                    help="Jigsaw uses four dry supports, a repeated face and an internal brace. Tab depth controls the brace foot. Squares use pointed or classic tabs.",
+                )
+                st.caption(
+                    "Jigsaw hexagons use the standard-height brace with 0 mm extra. Start with a 1 mm panel inset. Fit the wide tab last."
                 )
                 inset = st.number_input(
                     "Base panel inset (mm)",
                     min_value=0.0,
-                    max_value=0.6,
+                    max_value=1.0,
                     step=0.05,
                     value=project.base_inset_mm,
                     format="%.2f",
@@ -412,6 +418,10 @@ def _editor() -> Project | None:
         )
         if submitted:
             try:
+                if base_shape == "Square" and base_style == "jigsaw":
+                    base_style = "mounting"
+                    if inset == 1.0:
+                        inset = 0.0
                 values = project.model_dump() | {
                     "name": name,
                     "base_shape": base_shape.lower(),
@@ -627,10 +637,15 @@ def main() -> None:
         )
     with net_tab:
         st.markdown("#### Make one pyramid first")
-        st.write(
-            f"A full {shape_label.lower()} base, {project.base_side_count} true-length side faces "
-            f"and {project.base_side_count} glue tabs. This sample establishes stock, scoring and fold behaviour before batch production."
-        )
+        if project.base_style == "jigsaw":
+            st.write(
+                "Jigsaw hexagon with four dry supports, a full repeated face, a standard-height brace (+0 mm) and a wide final tab."
+            )
+        else:
+            st.write(
+                f"A full {shape_label.lower()} base, {project.base_side_count} true-length side faces "
+                f"and {project.base_side_count} glue tabs. This sample establishes stock, scoring and fold behaviour before batch production."
+            )
         index = st.selectbox(
             "Piece to unfold",
             range(len(artwork.pyramids)),

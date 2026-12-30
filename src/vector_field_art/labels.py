@@ -18,7 +18,7 @@ from shapely.ops import unary_union
 
 from .unfolding import Net
 
-LABEL_ALGORITHM_VERSION = "3-mounting-base"
+LABEL_ALGORITHM_VERSION = "4-wide-tab"
 
 
 class LabelSettings(BaseModel):
@@ -189,6 +189,24 @@ def folded_base_tabs(net: Net) -> dict[str, Polygon]:
     return wraps
 
 
+def _anchor_frame(net: Net, folded: bool) -> tuple[np.ndarray, np.ndarray]:
+    side = net.metadata["base_anchor_side"]
+    if folded:
+        a, b = net.faces["base"][[side, (side + 1) % 6]]
+    else:
+        a, b = net.faces[f"side_{side}"][1:]
+    x = (b - a) / np.linalg.norm(b - a)
+    return (a + b) / 2, np.array([x, [-x[1], x[0]]])
+
+
+def folded_label_paths(net: Net, label: NetLabel) -> tuple[np.ndarray, ...]:
+    if net.metadata["base_style"] != "jigsaw":
+        return label.paths
+    a, flat = _anchor_frame(net, False)
+    b, folded = _anchor_frame(net, True)
+    return tuple((path - a) @ flat.T @ folded + b for path in label.paths)
+
+
 def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
     """Fit two ID lines and a corner chevron at the requested size.
 
@@ -245,6 +263,39 @@ def make_net_label(net: Net, settings: LabelSettings) -> NetLabel | None:
     radius = float(np.linalg.norm(direction))
     direction /= radius
     tangent = np.array([-direction[1], direction[0]])
+    if net.metadata["base_style"] == "jigsaw":
+        # Put the ink on the outermost tab. Rotate the corner mark into its
+        # flat frame so it points at vertex zero after closing the base.
+        origin, flat = _anchor_frame(net, False)
+        mid, folded = _anchor_frame(net, True)
+        depth = np.linalg.norm(centre - mid)
+        centre = origin - depth * flat[1]
+        direction = direction @ folded.T @ flat
+        tangent = np.array([-direction[1], direction[0]])
+        host = Polygon(net.tabs[net.metadata["pen_host"]])
+        safe = host.buffer(-settings.clearance_mm - settings.pen_width_mm / 2)
+        cross = tuple(centre + np.array([-0.4, 0.4])[:, None] * axis for axis in flat)
+        for shift in (0.53, 0.46, 0.39, -0.48, -0.39):
+            pos = centre - shift * depth * flat[1]
+            paths = tuple((path - text_midpoint) @ flat + pos for path in text_paths)
+            ink = unary_union([LineString(path) for path in paths + cross])
+            if not safe.covers(ink):
+                continue
+            for fraction in (0.22, -0.22, 0.3, -0.3):
+                mark = centre - fraction * depth * flat[1]
+                tip = mark + 0.5 * height * direction
+                back = mark - 0.5 * height * direction
+                arrow = np.array(
+                    [back + 0.45 * height * tangent, tip, back - 0.45 * height * tangent]
+                )
+                if (
+                    safe.covers(LineString(arrow))
+                    and LineString(arrow).distance(ink) >= settings.pen_width_mm + 0.5
+                ):
+                    return NetLabel(piece_id, paths + cross + (arrow,), lines, height)
+        raise ValueError(
+            f"{piece_id}: pen marks do not fit the wide tab. Reduce the lettering or turn off labels."
+        )
     if net.metadata.get("base_style") == "mounting":
         # Keep the ID in the exposed sector along the hinge. Orient the type
         # to its edge without reflecting the lettering on the scored side.

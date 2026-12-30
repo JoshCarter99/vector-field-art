@@ -68,7 +68,9 @@ def base_summary(net: Net) -> str:
     data = net.metadata
     count = sum(name.startswith("support_") for name in net.tabs)
     clearance = data["tab_edge_clearance_mm"]
-    if data["base_style"] == "mounting":
+    if data["base_style"] == "jigsaw":
+        detail = "Jigsaw base · full repeated face · standard-height diagonal brace (+0 mm) · wide final tab."
+    elif data["base_style"] == "mounting":
         detail = (
             f"Pointed mounting tabs · {data['mounting_area_mm2']:.0f} mm² of wrap area. "
             f"The seam body leaves at least {clearance:g} mm of clearance. "
@@ -82,6 +84,15 @@ def base_summary(net: Net) -> str:
 
 
 def folding_steps(net: Net) -> str:
+    if net.metadata["base_style"] == "jigsaw":
+        return (
+            "Dry-fit first. Glue the repeated face inside the matching side at the shortest seam. "
+            "Swing the diagonal brace across the inside. Reverse-fold its narrow foot and glue it "
+            "to the inside of the side carrying the hexagonal panel. Leave the support edge dry. "
+            "Fold the four little ears in without glue. Lower the inner hexagon onto the ears and brace. "
+            "Glue the four side tabs onto the panel, then fit the wide tab last between them. "
+            "Press gently against a flat surface while the glue sets."
+        )
     alignment = "aligning the cut rim" if net.metadata["tip_trim_mm"] else "aligning the tip"
     anchor = (
         "On the split tab opposite the base hinge, fold only the two small ears inward. "

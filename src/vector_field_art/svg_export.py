@@ -110,6 +110,17 @@ def export_net_svg(
             "base_shape": net.metadata["base_shape"],
             "base_side_count": net.metadata["base_side_count"],
             **{
+                k: net.metadata[k]
+                for k in (
+                    "brace_extension_mm",
+                    "partition_start_fraction",
+                    "wide_tab_clearance_mm",
+                    "full_repeated_face",
+                    "pen_host",
+                )
+                if k in net.metadata
+            },
+            **{
                 key: net.metadata[key]
                 for key in (
                     "apex_seam_vertex",

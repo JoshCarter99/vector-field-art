@@ -17,6 +17,7 @@ import numpy as np
 from shapely import set_precision, snap, union_all
 from shapely.geometry import LineString, MultiPoint, Polygon, box
 
+from . import jigsaw
 from .models import DEFAULT_TIP_TRIM_MM, Pyramid
 
 _LENGTH_TOL = 1e-6
@@ -24,7 +25,7 @@ _AREA_TOL = 1e-7
 _UNION_GRID = 1e-8
 # Bump when geometry or validation rules change; the UI includes this in its
 # net cache key so an older algorithm's result cannot survive a code upgrade.
-NET_ALGORITHM_VERSION = "5-mounting-base"
+NET_ALGORITHM_VERSION = "6-jigsaw-brace"
 
 
 class UnfoldingError(ValueError):
@@ -358,6 +359,68 @@ def _only_shared_corners(a: Polygon, b: Polygon, corners: np.ndarray) -> bool:
     )
 
 
+def _jigsaw_tabs(
+    faces: dict[str, np.ndarray],
+    vertices: np.ndarray,
+    seam: int,
+    tip: float,
+    minimum: float,
+    target: float,
+    clearance: float,
+    inset: float,
+) -> dict[str, _Tab] | None:
+    parts = jigsaw.brace_parts(vertices, seam, tip, minimum, target, clearance)
+    if parts is None:
+        return None
+    hinge = (seam + 2) % 6
+    base = vertices[:6, :2]
+    result: dict[str, _Tab] = {}
+    for key, (side, template) in jigsaw.pattern(hinge).items():
+        host = f"side_{side}"
+        start, end = faces[host][1:]
+        length = np.linalg.norm(end - start)
+        local = template * (length / jigsaw.SIDE)
+        unit = (end - start) / length
+        edge = (base[(side + 1) % 6] - base[side]) / length
+        pts = start + local @ np.array([unit, [unit[1], -unit[0]]])
+        landing = Polygon(base[side] + local @ np.array([edge, [-edge[1], edge[0]]]))
+        if not Polygon(base).buffer(1e-6).covers(landing) or any(
+            not _only_shared_corners(landing, other.folded_polygon, base)
+            for other in result.values()
+        ):
+            return None
+        # The usable strip starts beyond the inner panel's inset.
+        patch = 2.0 if key.startswith("support") else minimum
+        required = 2.0 if key.startswith("support") else 2 * minimum
+        x0, x1 = local[0, 0], local[-1, 0]
+        if (
+            Polygon(local)
+            .intersection(LineString([(x0, patch + inset), (x1, patch + inset)]))
+            .length
+            < required - 1e-6
+        ):
+            return None
+        result[key] = _Tab(
+            pts, Polygon(pts), (pts[0], pts[-1]), float(local[:, 1].max()), host, "base", landing
+        )
+
+    duplicate = f"apex_{seam}"
+    first = parts[duplicate]
+    web = parts["partition"]
+    foot = parts["brace_foot"]
+    folds = {
+        duplicate: (first[0], first[1], f"side_{seam}", f"side_{(seam - 1) % 6}"),
+        "partition": (web[0], web[1], duplicate, "interior"),
+        "brace_foot": (foot[-1], foot[0], "partition", f"side_{hinge}"),
+    }
+    for name, (a, b, host, receiver) in folds.items():
+        points = parts[name]
+        u = (b - a) / np.linalg.norm(b - a)
+        depth = float(np.max(np.abs((points - a) @ np.array([u[1], -u[0]]))))
+        result[name] = _Tab(points, Polygon(points), (a, b), depth, host, receiver, Polygon(points))
+    return result
+
+
 def _mounting_tabs(
     faces: dict[str, np.ndarray],
     vertices: np.ndarray,
@@ -596,7 +659,7 @@ def glue_depths(net: Net) -> dict[str, float]:
     return {
         key: depth
         for key, depth in net.metadata["tab_widths_mm"].items()
-        if not key.startswith("support_")
+        if not key.startswith("support_") and key != "partition"
     }
 
 
@@ -645,10 +708,11 @@ def unfold_pyramid(
         raise UnfoldingError("Score setback must be between 0 and 5 mm.")
     if not np.isfinite(tip_trim_mm) or not 0 <= tip_trim_mm <= 2:
         raise UnfoldingError("Physical tip trim must be between 0 and 2 mm.")
-    if base_style not in ("classic", "mounting"):
+    braced = base_style == "jigsaw"
+    if base_style not in ("classic", "mounting", "jigsaw"):
         raise UnfoldingError("Unknown base tab style.")
-    if not np.isfinite(base_inset_mm) or not 0 <= base_inset_mm <= 0.6:
-        raise UnfoldingError("Base panel inset must be between 0 and 0.6 mm.")
+    if not np.isfinite(base_inset_mm) or not 0 <= base_inset_mm <= 1:
+        raise UnfoldingError("Base panel inset must be between 0 and 1 mm.")
     mounting = base_style == "mounting"
     tab_start = max(tip_trim_mm, tip_setback_mm)
     score_start = max(tip_trim_mm, score_setback_mm)
@@ -658,6 +722,10 @@ def unfold_pyramid(
             "A pyramid must contain four or six finite base vertices and one apex."
         )
     side_count = len(vertices) - 1
+    if braced and side_count != 6:
+        raise UnfoldingError(
+            "The braced jigsaw base needs a hexagon. Select pointed or classic tabs for squares."
+        )
     apex_index = side_count
     base_shape = "square" if side_count == 4 else "hexagon"
     if np.ptp(vertices[:-1, 2]) > _LENGTH_TOL:
@@ -682,7 +750,9 @@ def unfold_pyramid(
         raise UnfoldingError("A base edge has zero length.")
     sizing = "auto" if tab_width_mm is None else "manual"
     if tab_width_mm is None:
-        tab_width_mm = max(min_tab_width_mm, float(np.clip(0.2 * np.median(edges), 6.0, 12.0)))
+        tab_width_mm = max(
+            min_tab_width_mm, 5.0 if braced else float(np.clip(0.2 * np.median(edges), 6.0, 12.0))
+        )
     cosines = (radii**2 + np.roll(radii, -1) ** 2 - edges**2) / (2 * radii * np.roll(radii, -1))
     angles = np.arccos(np.clip(cosines, -1, 1))
     if np.min(angles) <= 1e-10 or np.sum(angles) >= 2 * np.pi - 1e-10:
@@ -717,44 +787,49 @@ def unfold_pyramid(
         fan_options: dict[str, list[_Tab]] = {}
         first_name, last_name = f"side_{seam}", f"side_{(seam - 1) % side_count}"
         first, last = side_faces[first_name], side_faces[last_name]
-        fan_options[f"apex_{seam}"] = _tab_options(
-            first_name,
-            first,
-            first[0],
-            first[1],
-            widths,
-            min_tab_width_mm,
-            fan,
-            last_name,
-            _receiver_region(
-                vertices,
-                apex_index,
-                seam,
-                [apex_index, (seam - 1) % side_count, seam],
-                tab_edge_clearance_mm,
-            ),
-            tab_start,
-            reach_base=mounting,
-        ) + _tab_options(
-            last_name,
-            last,
-            last[2],
-            last[0],
-            widths,
-            min_tab_width_mm,
-            fan,
-            first_name,
-            _receiver_region(
-                vertices,
-                seam,
-                apex_index,
-                [apex_index, seam, (seam + 1) % side_count],
-                tab_edge_clearance_mm,
-            ),
-            tab_start,
-            reach_base=mounting,
+        fan_options[f"apex_{seam}"] = (
+            []
+            if braced
+            else _tab_options(
+                first_name,
+                first,
+                first[0],
+                first[1],
+                widths,
+                min_tab_width_mm,
+                fan,
+                last_name,
+                _receiver_region(
+                    vertices,
+                    apex_index,
+                    seam,
+                    [apex_index, (seam - 1) % side_count, seam],
+                    tab_edge_clearance_mm,
+                ),
+                tab_start,
+                reach_base=mounting,
+            )
+            + _tab_options(
+                last_name,
+                last,
+                last[2],
+                last[0],
+                widths,
+                min_tab_width_mm,
+                fan,
+                first_name,
+                _receiver_region(
+                    vertices,
+                    seam,
+                    apex_index,
+                    [apex_index, seam, (seam + 1) % side_count],
+                    tab_edge_clearance_mm,
+                ),
+                tab_start,
+                reach_base=mounting,
+            )
         )
-        for side in range(0 if mounting else side_count):
+        for side in range(0 if mounting or braced else side_count):
             name = f"side_{side}"
             side_face = side_faces[name]
             fan_options[f"base_{side}"] = _tab_options(
@@ -778,7 +853,7 @@ def unfold_pyramid(
         for candidates in fan_options.values():
             candidates.sort(key=lambda candidate: _tab_quality([candidate]), reverse=True)
 
-        for attached_side in range(side_count):
+        for attached_side in [(seam + 2) % 6] if braced else range(side_count):
             face = side_faces[f"side_{attached_side}"]
             start, end = face[1], face[2]
             source_start = source_base[attached_side]
@@ -812,8 +887,22 @@ def unfold_pyramid(
             # obstruct an otherwise valid tab in this layout.
             panel = polygons[-1]
             opposite = (attached_side + side_count // 2) % side_count
-            if mounting:
-                tabs: dict[str, _Tab] | None = _mounting_tabs(
+            tabs: dict[str, _Tab] | None
+            if braced:
+                tabs = _jigsaw_tabs(
+                    side_faces,
+                    vertices,
+                    seam,
+                    tab_start,
+                    min_tab_width_mm,
+                    tab_width_mm,
+                    tab_edge_clearance_mm,
+                    base_inset_mm,
+                )
+                if tabs is None:
+                    continue
+            elif mounting:
+                tabs = _mounting_tabs(
                     side_faces,
                     vertices,
                     attached_side,
@@ -876,7 +965,11 @@ def unfold_pyramid(
                 continue
             bounds = complete.bounds
             width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
-            glue_tabs = [tab for name, tab in tabs.items() if not name.startswith("support_")]
+            glue_tabs = [
+                tab
+                for name, tab in tabs.items()
+                if not name.startswith("support_") and name != "partition"
+            ]
             rank = (
                 float(len(tabs) - side_count),
                 *_tab_quality(glue_tabs),
@@ -919,7 +1012,9 @@ def unfold_pyramid(
                     "tab_start_mm": tab_start,
                     "fan_score_start_mm": score_start,
                     "seam_score_start_mm": max(tab_start, score_start),
-                    "tab_edge_clearance_scope": "side_seam_body"
+                    "tab_edge_clearance_scope": "brace_foot_body"
+                    if braced
+                    else "side_seam_body"
                     if mounting
                     else "except_shared_hinges_and_apex_taper",
                     "base_closure": "external_wrap",
@@ -927,6 +1022,17 @@ def unfold_pyramid(
                     "split_anchor": "support_left" in tabs,
                     "side_supports": "support_near_left" in tabs,
                     "base_style": base_style,
+                    **(
+                        {
+                            "brace_extension_mm": 0.0,
+                            "partition_start_fraction": jigsaw.START,
+                            "full_repeated_face": True,
+                            "pen_host": f"base_{opposite}",
+                            "wide_tab_clearance_mm": round(0.55 * edges[opposite] / jigsaw.SIDE, 4),
+                        }
+                        if braced
+                        else {}
+                    ),
                     "base_inset_mm": base_inset_mm,
                     "mounting_area_mm2": sum(
                         t.polygon.area for k, t in tabs.items() if k.startswith("base_")
@@ -946,6 +1052,7 @@ def unfold_pyramid(
                         name
                         for name, tab in tabs.items()
                         if not name.startswith("support_")
+                        and name != "partition"
                         and tab.width < tab_width_mm - _LENGTH_TOL
                     ],
                     "tab_hosts": {name: tab.host for name, tab in tabs.items()},
@@ -962,6 +1069,10 @@ def unfold_pyramid(
             )
             best_rank = rank
     if best is None:
+        if braced:
+            raise UnfoldingError(
+                "The wide tab and diagonal brace cannot fit this net with the selected clearances. Try larger bases or pointed mounting tabs."
+            )
         raise UnfoldingError(
             f"No nonoverlapping fan net with the shortest seam, wraparound base and {side_count} usable glue tabs "
             f"was found with {tab_edge_clearance_mm:g} mm receiving-edge clearance "

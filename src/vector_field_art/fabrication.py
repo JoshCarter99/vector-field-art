@@ -12,6 +12,7 @@ import numpy as np
 from shapely.geometry import LineString, MultiPoint, Polygon
 from shapely.ops import unary_union
 
+from . import jigsaw
 from .collision import CollisionReport, validate_artwork
 from .models import Artwork, Project, Pyramid
 from .packing import SheetLayout, SheetSettings, layout_fingerprint, pack_nets, validate_layout
@@ -63,7 +64,9 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
     }
     if any(net.metadata.get(key) != value for key, value in tip_settings.items()):
         errors.append("Tip setbacks or trim differ from the current project.")
-    mounting = project.base_style == "mounting"
+    braced = project.base_style == "jigsaw"
+    mounting = project.base_style in ("mounting", "jigsaw")
+    brace_keys = {f"apex_{seam_id}", "partition", "brace_foot"} if braced else {f"apex_{seam_id}"}
     if (
         net.metadata.get("base_style") != project.base_style
         or net.metadata.get("base_inset_mm") != project.base_inset_mm
@@ -82,7 +85,7 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
         supports.update({"support_near_left", "support_near_right"})
     if (
         set(net.faces) != expected
-        or set(net.tabs) != {*tab_sides, f"apex_{seam_id}"}
+        or set(net.tabs) != {*tab_sides, *brace_keys}
         or len(net.score_segments) != n + len(net.tabs)
     ):
         return ["The net is missing a face, tab or fold, or contains duplicates."]
@@ -134,9 +137,43 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
                     a = panel[shared_ids]
                 hinges.append(LineString(a))
         folded: dict[str, list[Polygon]] = {}
+        if braced:
+            if (
+                n != 6
+                or hinge_id != (seam_id + 2) % 6
+                or len(supports) != 4
+                or net.metadata.get("brace_extension_mm") != 0
+            ):
+                return ["Invalid jigsaw base or brace configuration."]
+            parts = jigsaw.brace_parts(
+                piece.vertices,
+                seam_id,
+                tab_start,
+                project.min_tab_width_mm,
+                max(5.0, project.min_tab_width_mm)
+                if project.tab_sizing == "auto"
+                else project.tab_width_mm,
+                project.tab_edge_clearance_mm,
+            )
+            if parts is None or any(
+                not np.allclose(net.tabs[key], points, atol=1e-6, rtol=0)
+                for key, points in parts.items()
+            ):
+                return [
+                    "Repeated face, diagonal brace or reverse fold differs from the source geometry."
+                ]
+            hinges.extend(
+                [
+                    LineString([[seam_start, 0], parts[f"apex_{seam_id}"][1]]),
+                    LineString(parts["partition"][:2]),
+                    LineString(parts["brace_foot"][[0, -1]]),
+                ]
+            )
         roots: dict[int, list[tuple[float, float]]] = {i: [] for i in set(tab_sides.values())}
         base_frame = np.empty((0, 2))
         for seam, tab in net.tabs.items():
+            if braced and seam in brace_keys:
+                continue
             host = net.metadata["tab_hosts"][seam]
             receiver = net.metadata["tab_receivers"][seam]
             if seam in tab_sides:
@@ -161,6 +198,14 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
             if np.dot(net.faces[host].mean(axis=0) - start, outward) > 0:
                 outward *= -1
             local = np.column_stack(((tab - start) @ along2, (tab - start) @ outward))
+            if braced:
+                length_scale = (
+                    np.linalg.norm(net.faces[host][(edge + 1) % len(host_ids)] - start)
+                    / jigsaw.SIDE
+                )
+                template = jigsaw.pattern(hinge_id)[seam][1]
+                if not np.allclose(local, template * length_scale, atol=1e-6, rtol=0):
+                    errors.append(f"{seam}: jigsaw contour differs from its mating pattern.")
             if np.min(local[:, 1]) < -1e-6:
                 errors.append(f"{seam}: tab extends into its host face.")
             along3 = piece.vertices[end_id] - piece.vertices[start_id]
@@ -272,7 +317,10 @@ def validate_net_geometry(piece: Pyramid, net: Net, project: Project) -> list[st
                     not intervals
                     or abs(intervals[0][0]) > 1e-6
                     or abs(intervals[-1][1] - edge_length) > 1e-6
-                    or any(abs(b[0] - a[1] - 0.6) > 1e-6 for a, b in zip(intervals, intervals[1:]))
+                    or any(
+                        abs(b[0] - a[1] - 0.6 * (edge_length / jigsaw.SIDE if braced else 1)) > 1e-6
+                        for a, b in zip(intervals, intervals[1:])
+                    )
                 ):
                     errors.append(
                         f"Base edge {side} has a gap at a vertex or an invalid support slot."

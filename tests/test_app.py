@@ -243,6 +243,7 @@ def test_only_explicit_camera_choice_changes_view_revision(app):
 
 @pytest.mark.parametrize("base_shape", ["Hexagon", "Square"])
 def test_checks_sample_exports_and_shape_invalidation(app, base_shape):
+    widget(app, "selectbox", "Base tabs").select("mounting")
     widget(app, "selectbox", "Base shape").select(base_shape)
     widget(app, "number_input", "Artwork width (inches)").set_value(6.0)
     widget(app, "number_input", "Artwork height (inches)").set_value(8.0)
