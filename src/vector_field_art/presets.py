@@ -12,6 +12,7 @@ from vector_field_art.models import Project
 DESIGN_FIELDS = (
     "name",
     "base_shape",
+    "tips_mm",
     "fx",
     "fy",
     "fz",
@@ -30,12 +31,14 @@ class FieldPreset:
     source: str = ""
 
     def apply(self, current: Project) -> Project:
-        """Keep the user's board, grid spacing and fabrication settings."""
+        """Fixed tip maps bring their own grid. All presets keep fabrication settings."""
         fields = (
             tuple(field for field in DESIGN_FIELDS if field not in {"name", "base_shape"})
             if self.keep_name_and_shape
             else DESIGN_FIELDS
         )
+        if self.project.tips_mm is not None:
+            fields += ("board_width_mm", "board_height_mm", "columns", "margin_mm", "base_gap_mm")
         updates = self.project.model_dump(include=set(fields))
         return Project.model_validate(current.model_dump() | updates)
 
@@ -118,6 +121,23 @@ def _load_presets() -> dict[str, FieldPreset]:
         )
     for preset in _relief_presets():
         presets[preset.project.name] = preset
+    fixed = files("vector_field_art").joinpath("fixed_presets.json")
+    for record in json.loads(fixed.read_text(encoding="utf-8")):
+        project = Project(
+            name=record["name"],
+            board_width_mm=889,
+            board_height_mm=1397,
+            columns=20,
+            margin_mm=12.7,
+            base_gap_mm=1,
+            tips_mm=record["tips_mm"],
+            fx="0",
+            fy="0",
+            fz="0",
+            horizontal_scale_mm=1,
+            height_scale_mm=1,
+        )
+        presets[project.name] = FieldPreset(project, record["description"])
     return presets
 
 

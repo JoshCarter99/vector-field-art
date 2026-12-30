@@ -27,6 +27,10 @@ class Project(BaseModel):
     base_shape: Literal["hexagon", "square"] = "hexagon"
     margin_mm: float = Field(default=12.7, ge=0, le=1000)
     base_gap_mm: float = Field(default=1.0, ge=0, le=100)
+    # One (dx, dy, height) per grid centre, in grid order, for fixed artworks.
+    tips_mm: tuple[tuple[float, float, float], ...] | None = Field(
+        default=None, min_length=1, max_length=5000
+    )
     fx: str = Field(default="-y", min_length=1, max_length=500)
     fy: str = Field(default="x", min_length=1, max_length=500)
     fz: str = Field(default="0.7 + 0.3*cos(pi*x)*cos(pi*y)", min_length=1, max_length=500)
@@ -65,7 +69,9 @@ class Project(BaseModel):
         return self
 
     def geometry_hash(self) -> str:
-        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()[:16]
+        return hashlib.sha256(self.model_dump_json(exclude_none=True).encode("utf-8")).hexdigest()[
+            :16
+        ]
 
 
 @dataclass(frozen=True)

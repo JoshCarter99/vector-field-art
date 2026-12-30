@@ -150,6 +150,7 @@ def _editor() -> Project | None:
     if "project_json" not in st.session_state:
         _use_project(Project(base_style="mounting"))
     project = Project.model_validate_json(st.session_state["project_json"])
+    fixed = project.tips_mm is not None
     version = st.session_state["editor_version"]
     with st.sidebar:
         st.markdown("### VECTOR / FORM")
@@ -177,7 +178,8 @@ def _editor() -> Project | None:
             key=f"units_{version}",
         )
         factor = MM_PER_INCH if units == "inches" else 1.0
-        st.caption("Portrait default: 35 × 50 in. The board can be larger than a cutting mat.")
+        if not fixed:
+            st.caption("Portrait default: 35 × 50 in. The board can be larger than a cutting mat.")
         preset_name = st.selectbox("Field preset", list(FIELD_PRESETS), key="field_preset")
         preset = FIELD_PRESETS[preset_name]
         st.caption(preset.description)
@@ -190,7 +192,12 @@ def _editor() -> Project | None:
                     "measurements. These are static snapshots."
                 )
                 st.markdown(f"[Read about the physics]({preset.source})")
-        if not preset.keep_name_and_shape:
+        if preset.project.tips_mm is not None:
+            st.caption(
+                "Fixed artwork · 35 × 55 in · 20 across. Loads its own hexagonal grid "
+                "and spacing. Keeps your colours and tab settings."
+            )
+        elif not preset.keep_name_and_shape:
             st.caption(
                 "Loads the design name, equations, base shape, lean and height. "
                 "Keeps your board size, columns, spacing, colours and tab settings."
@@ -210,18 +217,21 @@ def _editor() -> Project | None:
                 ["Hexagon", "Square"],
                 index=0 if project.base_shape == "hexagon" else 1,
                 help="Hexagons use staggered rows; squares use an aligned grid. The base size and number of rows are derived from the artwork dimensions and columns.",
+                disabled=fixed,
             )
             width = st.number_input(
                 f"Artwork width ({units})",
                 min_value=0.1,
                 value=round(project.board_width_mm / factor, 5),
                 step=1.0,
+                disabled=fixed,
             )
             height = st.number_input(
                 f"Artwork height ({units})",
                 min_value=0.1,
                 value=round(project.board_height_mm / factor, 5),
                 step=1.0,
+                disabled=fixed,
             )
             columns = st.number_input(
                 "Pyramids across a full row",
@@ -229,9 +239,14 @@ def _editor() -> Project | None:
                 max_value=150,
                 value=project.columns,
                 step=1,
+                disabled=fixed,
             )
             margin = st.number_input(
-                "Board edge margin (mm)", min_value=0.0, value=project.margin_mm, step=1.0
+                "Board edge margin (mm)",
+                min_value=0.0,
+                value=project.margin_mm,
+                step=1.0,
+                disabled=fixed,
             )
             gap = st.number_input(
                 "Gap between bases (mm)",
@@ -239,33 +254,52 @@ def _editor() -> Project | None:
                 max_value=100.0,
                 value=project.base_gap_mm,
                 step=0.25,
+                disabled=fixed,
             )
-            st.markdown("**Vector field**")
-            st.caption("x and y span −1 to +1. aspect is board width ÷ height. Use ** for powers.")
-            fx = st.text_input("Fx — horizontal direction", project.fx)
-            fy = st.text_input("Fy — vertical direction on board", project.fy)
-            fz = st.text_input("Fz — relief from board", project.fz)
-            horizontal = st.number_input(
-                "Horizontal scale (mm)",
-                min_value=0.0,
-                max_value=2000.0,
-                value=project.horizontal_scale_mm,
-                step=5.0,
-            )
-            vertical = st.number_input(
-                "Height scale (mm)",
-                min_value=0.0,
-                max_value=2000.0,
-                value=project.height_scale_mm,
-                step=5.0,
-            )
-            offset = st.number_input(
-                "Height offset (mm)",
-                min_value=-2000.0,
-                max_value=2000.0,
-                value=project.height_offset_mm,
-                step=5.0,
-            )
+            field_values = {}
+            if fixed:
+                st.markdown("**Fixed artwork**")
+                st.caption(
+                    "Each tip has its own stored direction, lean and height. "
+                    "Apply an editable preset to change the grid or equations."
+                )
+            else:
+                st.markdown("**Vector field**")
+                st.caption(
+                    "x and y span −1 to +1. aspect is board width ÷ height. Use ** for powers."
+                )
+                fx = st.text_input("Fx — horizontal direction", project.fx)
+                fy = st.text_input("Fy — vertical direction on board", project.fy)
+                fz = st.text_input("Fz — relief from board", project.fz)
+                horizontal = st.number_input(
+                    "Horizontal scale (mm)",
+                    min_value=0.0,
+                    max_value=2000.0,
+                    value=project.horizontal_scale_mm,
+                    step=5.0,
+                )
+                vertical = st.number_input(
+                    "Height scale (mm)",
+                    min_value=0.0,
+                    max_value=2000.0,
+                    value=project.height_scale_mm,
+                    step=5.0,
+                )
+                offset = st.number_input(
+                    "Height offset (mm)",
+                    min_value=-2000.0,
+                    max_value=2000.0,
+                    value=project.height_offset_mm,
+                    step=5.0,
+                )
+                field_values = {
+                    "fx": fx,
+                    "fy": fy,
+                    "fz": fz,
+                    "horizontal_scale_mm": horizontal,
+                    "height_scale_mm": vertical,
+                    "height_offset_mm": offset,
+                }
             with st.expander("Validation and tabs"):
                 minimum = st.number_input(
                     "Minimum pyramid height (mm)",
@@ -387,12 +421,7 @@ def _editor() -> Project | None:
                     "columns": int(columns),
                     "margin_mm": margin,
                     "base_gap_mm": gap,
-                    "fx": fx,
-                    "fy": fy,
-                    "fz": fz,
-                    "horizontal_scale_mm": horizontal,
-                    "height_scale_mm": vertical,
-                    "height_offset_mm": offset,
+                    **field_values,
                     "min_height_mm": minimum,
                     "clearance_mm": clearance,
                     "tab_width_mm": tab_width,

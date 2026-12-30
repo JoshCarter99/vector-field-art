@@ -1,4 +1,4 @@
-"""Run the current checkout with adjustable lighting and stable selection views."""
+"""Run the studio with editable vector fields and fixed, per-piece relief designs."""
 
 import sys
 from pathlib import Path

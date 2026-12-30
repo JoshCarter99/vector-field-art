@@ -77,8 +77,29 @@ def test_all_presets_build_and_reapply_without_compounding(name):
     preset = FIELD_PRESETS[name]
     project = preset.apply(Project())
     artwork = build_artwork(project)
-    assert len(artwork.pyramids) == 697
+    assert len(artwork.pyramids) == (702 if project.tips_mm is not None else 697)
     assert preset.apply(project) == project
+
+
+@pytest.mark.parametrize("name", ["Diagonal Swell - Riptide", "Chevron Cascade - Plume"])
+def test_fixed_design_uses_stored_tips_and_its_own_grid(name):
+    current = Project(columns=8, base_shape="square", margin_mm=5, base_gap_mm=3, tip_trim_mm=0.6)
+    project = FIELD_PRESETS[name].apply(current)
+    assert (project.board_width_mm, project.board_height_mm, project.columns) == (889, 1397, 20)
+    assert (project.base_shape, project.margin_mm, project.base_gap_mm) == ("hexagon", 12.7, 1)
+    assert project.tip_trim_mm == 0.6
+    assert project.tips_mm and len(project.tips_mm) == 702
+    saved = Project.model_validate_json(project.model_dump_json())
+    artwork = build_artwork(saved)
+    np.testing.assert_allclose([p.displacement for p in artwork.pyramids], project.tips_mm)
+    assert all(
+        artwork.metrics[f"overhang_{edge}_mm"] == 0 for edge in ("left", "right", "top", "bottom")
+    )
+    report = validate_artwork(artwork, project.clearance_mm, max_seconds=60)
+    assert report.completed and not report.issues
+    with pytest.raises(ValueError, match="grid positions"):
+        build_artwork(saved.model_copy(update={"tips_mm": project.tips_mm[:-1]}))
+    assert FIELD_PRESETS["Swirl"].apply(saved).tips_mm is None
 
 
 @pytest.mark.parametrize("name, minimum", [("Diagonal Swell", 33), ("Chevron Cascade", 34)])

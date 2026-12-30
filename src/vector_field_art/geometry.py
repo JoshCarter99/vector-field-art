@@ -8,7 +8,7 @@ import numpy as np
 
 from .fields import FieldExpressionError, evaluate_expression
 from .grid import generate_grid
-from .models import Artwork, Project, Pyramid
+from .models import Artwork, Grid, Project, Pyramid
 
 MAX_EXTENT_MM = 1_000_000.0
 
@@ -35,9 +35,15 @@ def _regular_base_area(radius_mm: float, side_count: int) -> float:
     return side_count * radius_mm**2 * math.sin(2 * math.pi / side_count) / 2
 
 
-def build_artwork(project: Project) -> Artwork:
-    """Sample the field and construct every piece; invalid samples are never omitted."""
-    grid = generate_grid(project)
+def _tip_vectors(project: Project, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+    if project.tips_mm is not None:
+        if len(project.tips_mm) != len(grid.ids):
+            raise ValueError(
+                f"Fixed design has {len(project.tips_mm)} tips for {len(grid.ids)} grid positions."
+            )
+        tips = np.asarray(project.tips_mm)
+        return tips, tips
+
     x = 2 * grid.centres[:, 0] / project.board_width_mm - 1
     y = 2 * grid.centres[:, 1] / project.board_height_mm - 1
     aspect = project.board_width_mm / project.board_height_mm
@@ -55,11 +61,19 @@ def build_artwork(project: Project) -> Artwork:
         [project.horizontal_scale_mm, project.horizontal_scale_mm, project.height_scale_mm]
     )
     displacement[:, 2] += project.height_offset_mm
+    return raw, displacement
+
+
+def build_artwork(project: Project) -> Artwork:
+    """Construct every piece from fixed tips or a sampled field."""
+    grid = generate_grid(project)
+    raw, displacement = _tip_vectors(project, grid)
     invalid_heights = np.flatnonzero(displacement[:, 2] < project.min_height_mm)
     if invalid_heights.size:
         raise ValueError(
             f"Pyramid height is below the {project.min_height_mm:g} mm minimum for "
-            f"{_piece_list(grid.ids, invalid_heights)}. Change Fz, height scale or offset."
+            f"{_piece_list(grid.ids, invalid_heights)}."
+            + (" Change Fz, height scale or offset." if project.tips_mm is None else "")
         )
     if not np.all(np.isfinite(displacement)) or np.any(np.abs(displacement) > MAX_EXTENT_MM):
         raise ValueError(

@@ -80,6 +80,8 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
         "Resonant Membrane - Trio",
         "Diagonal Swell",
         "Chevron Cascade",
+        "Diagonal Swell - Riptide",
+        "Chevron Cascade - Plume",
     ]
     assert widget(app, "selectbox", "Field preset").options == expected
     original = app.session_state["project_json"]
@@ -112,6 +114,31 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
     assert widget(app, "metric", "Pyramids").value == "697"
     assert widget(app, "number_input", "Artwork width (inches)").value == 35
     assert widget(app, "number_input", "Artwork height (inches)").value == 50
+
+
+def test_fixed_presets_lock_the_grid_and_leave_fabrication_editable(app):
+    for name in ("Diagonal Swell - Riptide", "Chevron Cascade - Plume"):
+        widget(app, "selectbox", "Field preset").select(name).run()
+        widget(app, "button", "Use field preset").click().run()
+        assert not app.exception and not app.error
+        assert widget(app, "metric", "Pyramids").value == "702"
+        for label, value in (
+            ("Artwork width (inches)", 35),
+            ("Artwork height (inches)", 55),
+            ("Pyramids across a full row", 20),
+        ):
+            control = widget(app, "number_input", label)
+            assert control.disabled and control.value == value
+        assert not any(item.label.startswith("Fx") for item in app.text_input)
+    widget(app, "number_input", "Physical tip trim (mm)").set_value(0.45)
+    widget(app, "button", "Generate artwork").click().run()
+    saved = Project.model_validate_json(app.session_state["project_json"])
+    assert saved.tips_mm and saved.tip_trim_mm == 0.45
+    widget(app, "selectbox", "Field preset").select("Diagonal Swell").run()
+    widget(app, "button", "Use field preset").click().run()
+    assert not widget(app, "number_input", "Artwork height (inches)").disabled
+    assert any(item.label.startswith("Fx") for item in app.text_input)
+    assert not app.exception and not app.error
 
 
 def test_unit_change_converts_existing_dimensions_and_saves_submitted_mm(app):
