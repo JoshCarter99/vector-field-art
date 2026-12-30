@@ -82,6 +82,12 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
         "Chevron Cascade",
         "Diagonal Swell - Riptide",
         "Chevron Cascade - Plume",
+        "Silk Ribbon",
+        "Iris",
+        "Royal Fern",
+        "Pas de Deux",
+        "Breakers",
+        "Slipstream",
     ]
     assert widget(app, "selectbox", "Field preset").options == expected
     original = app.session_state["project_json"]
@@ -116,11 +122,26 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
     assert widget(app, "number_input", "Artwork height (inches)").value == 50
 
 
+def test_preset_link_initialises_once():
+    app = AppTest.from_file(str(APP_PATH), default_timeout=45)
+    app.query_params["preset"] = "Slipstream"
+    app.run()
+    assert widget(app, "selectbox", "Field preset").value == "Slipstream"
+    assert widget(app, "metric", "Pyramids").value == "702"
+    assert widget(app, "text_input", "Project name").value == "Slipstream"
+    widget(app, "text_input", "Project name").set_value("My version")
+    widget(app, "button", "Generate artwork").click().run()
+    assert widget(app, "text_input", "Project name").value == "My version"
+
+
 def test_fixed_presets_lock_the_grid_and_leave_fabrication_editable(app):
-    for name in ("Diagonal Swell - Riptide", "Chevron Cascade - Plume"):
+    for name, preset in ui_module.FIELD_PRESETS.items():
+        if preset.project.tips_mm is None:
+            continue
         widget(app, "selectbox", "Field preset").select(name).run()
         widget(app, "button", "Use field preset").click().run()
         assert not app.exception and not app.error
+        assert widget(app, "text_input", "Project name").value == name
         assert widget(app, "metric", "Pyramids").value == "702"
         for label, value in (
             ("Artwork width (inches)", 35),

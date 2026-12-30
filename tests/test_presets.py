@@ -81,7 +81,9 @@ def test_all_presets_build_and_reapply_without_compounding(name):
     assert preset.apply(project) == project
 
 
-@pytest.mark.parametrize("name", ["Diagonal Swell - Riptide", "Chevron Cascade - Plume"])
+@pytest.mark.parametrize(
+    "name", [name for name, preset in FIELD_PRESETS.items() if preset.project.tips_mm is not None]
+)
 def test_fixed_design_uses_stored_tips_and_its_own_grid(name):
     current = Project(columns=8, base_shape="square", margin_mm=5, base_gap_mm=3, tip_trim_mm=0.6)
     project = FIELD_PRESETS[name].apply(current)

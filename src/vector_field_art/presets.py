@@ -1,4 +1,4 @@
-"""Bundled starting designs, independent of the example/export directories."""
+"""Bundled editable fields and fixed reliefs with one stored tip per grid position."""
 
 from __future__ import annotations
 

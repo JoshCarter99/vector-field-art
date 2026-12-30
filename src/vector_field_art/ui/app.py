@@ -148,7 +148,13 @@ def _preview_base(
 
 def _editor() -> Project | None:
     if "project_json" not in st.session_state:
-        _use_project(Project(base_style="jigsaw", base_inset_mm=1.0))
+        initial = Project(base_style="jigsaw", base_inset_mm=1.0)
+        # A preview link only sets the starting design. Later edits stay in this session.
+        requested = st.query_params.get("preset", "")
+        if requested in FIELD_PRESETS:
+            initial = FIELD_PRESETS[requested].apply(initial)
+            st.session_state["field_preset"] = requested
+        _use_project(initial)
     project = Project.model_validate_json(st.session_state["project_json"])
     fixed = project.tips_mm is not None
     version = st.session_state["editor_version"]
