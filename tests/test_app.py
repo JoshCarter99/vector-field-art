@@ -88,6 +88,7 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
         "Pas de Deux",
         "Breakers",
         "Slipstream",
+        "Crosscurrent",
     ]
     assert widget(app, "selectbox", "Field preset").options == expected
     original = app.session_state["project_json"]

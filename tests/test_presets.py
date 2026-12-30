@@ -72,6 +72,25 @@ def test_swirl_applies_doubled_defaults_and_preserves_name_and_shape():
     assert FIELD_PRESETS["Swirl"].apply(applied) == applied
 
 
+def test_crosscurrent_saddle_converges_horizontally_and_opens_vertically():
+    from vector_field_art.grid import generate_grid
+
+    project = FIELD_PRESETS["Crosscurrent"].project
+    centres = generate_grid(project).centres[:, :2]
+    tips = np.asarray(project.tips_mm)
+
+    def nearest(x, y):
+        return tips[np.argmin(np.linalg.norm(centres - [x, y], axis=1))]
+
+    # Probe the saddle and its four arms in board coordinates, measured from the bottom left.
+    middle = nearest(627, 436)
+    left, right = nearest(547, 436), nearest(707, 436)
+    below, above = nearest(627, 356), nearest(627, 516)
+    assert left[0] > 0 > right[0]
+    assert above[1] > 0 > below[1]
+    assert min(left[2], right[2]) > middle[2] > max(above[2], below[2])
+
+
 @pytest.mark.parametrize("name", list(FIELD_PRESETS))
 def test_all_presets_build_and_reapply_without_compounding(name):
     preset = FIELD_PRESETS[name]
