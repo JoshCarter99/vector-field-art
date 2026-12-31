@@ -113,9 +113,29 @@ def test_fixed_design_uses_stored_tips_and_its_own_grid(name):
     saved = Project.model_validate_json(project.model_dump_json())
     artwork = build_artwork(saved)
     np.testing.assert_allclose([p.displacement for p in artwork.pyramids], project.tips_mm)
-    assert all(
-        artwork.metrics[f"overhang_{edge}_mm"] == 0 for edge in ("left", "right", "top", "bottom")
-    )
+    edges = ("left", "right", "top", "bottom")
+    overhang = [artwork.metrics[f"overhang_{edge}_mm"] for edge in edges]
+    preset = FIELD_PRESETS[name]
+    if preset.data_note:
+        assert preset.source.startswith("https://") and "North is up" in preset.data_note
+    if name in {
+        "Umbra",
+        "High Vault",
+        "Selvedge",
+        "Rift",
+        "Firewheel",
+        "October Gale",
+        "Twin Systems",
+        "Pacific Arc",
+        "Gulf Stream",
+        "Breach",
+        "Folded Earth",
+    }:
+        assert project.allow_overhang
+        assert 0 < max(overhang) < 2 * 25.4  # Two extra inches on each edge of a centred board.
+    else:
+        assert not project.allow_overhang
+        assert max(overhang) == 0
     report = validate_artwork(artwork, project.clearance_mm, max_seconds=60)
     assert report.completed and not report.issues
     with pytest.raises(ValueError, match="grid positions"):

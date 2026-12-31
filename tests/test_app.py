@@ -89,6 +89,18 @@ def test_field_menu_applies_saved_designs_and_refreshes_the_editor(app):
         "Breakers",
         "Slipstream",
         "Crosscurrent",
+        "Umbra",
+        "High Vault",
+        "Selvedge",
+        "Rift",
+        "Firewheel",
+        "October Gale",
+        "Twin Systems",
+        "Pacific Arc",
+        "Gulf Stream",
+        "Breach",
+        "Folded Earth",
+        "Katrina",
     ]
     assert widget(app, "selectbox", "Field preset").options == expected
     original = app.session_state["project_json"]
@@ -143,6 +155,10 @@ def test_fixed_presets_lock_the_grid_and_leave_fabrication_editable(app):
         widget(app, "button", "Use field preset").click().run()
         assert not app.exception and not app.error
         assert widget(app, "text_input", "Project name").value == name
+        if preset.project.allow_overhang:
+            assert widget(app, "checkbox", "Allow tips beyond the board").value
+        if preset.data_note:
+            assert any(preset.source in item.value for item in app.markdown)
         assert widget(app, "metric", "Pyramids").value == "702"
         for label, value in (
             ("Artwork width (inches)", 35),

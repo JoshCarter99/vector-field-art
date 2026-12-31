@@ -29,9 +29,10 @@ class FieldPreset:
     keep_name_and_shape: bool = False
     physics: str = ""
     source: str = ""
+    data_note: str = ""
 
     def apply(self, current: Project) -> Project:
-        """Fixed tip maps bring their own grid. All presets keep fabrication settings."""
+        """Fixed maps load their grid and can opt into deliberate tip overhang."""
         fields = (
             tuple(field for field in DESIGN_FIELDS if field not in {"name", "base_shape"})
             if self.keep_name_and_shape
@@ -39,6 +40,8 @@ class FieldPreset:
         )
         if self.project.tips_mm is not None:
             fields += ("board_width_mm", "board_height_mm", "columns", "margin_mm", "base_gap_mm")
+            if self.project.allow_overhang:
+                fields += ("allow_overhang",)
         updates = self.project.model_dump(include=set(fields))
         return Project.model_validate(current.model_dump() | updates)
 
@@ -130,6 +133,7 @@ def _load_presets() -> dict[str, FieldPreset]:
             columns=20,
             margin_mm=12.7,
             base_gap_mm=1,
+            allow_overhang=record.get("allow_overhang", False),
             tips_mm=record["tips_mm"],
             fx="0",
             fy="0",
@@ -137,7 +141,12 @@ def _load_presets() -> dict[str, FieldPreset]:
             horizontal_scale_mm=1,
             height_scale_mm=1,
         )
-        presets[project.name] = FieldPreset(project, record["description"])
+        presets[project.name] = FieldPreset(
+            project,
+            record["description"],
+            source=record.get("source", ""),
+            data_note=record.get("data_note", ""),
+        )
     return presets
 
 

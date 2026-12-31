@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from importlib.resources import files
 from time import perf_counter
 
 import streamlit as st
@@ -189,6 +190,17 @@ def _editor() -> Project | None:
         preset_name = st.selectbox("Field preset", list(FIELD_PRESETS), key="field_preset")
         preset = FIELD_PRESETS[preset_name]
         st.caption(preset.description)
+        if preset.data_note:
+            with st.expander("Data behind this design"):
+                st.write(preset.data_note)
+                if preset_name == "Gulf Stream":
+                    st.image(
+                        files("vector_field_art").joinpath("gulf_stream_map.png").read_bytes(),
+                        caption="The 35 × 55 inch layout covers about 400 × 630 km. "
+                        "One inch represents roughly 11.4 km at the centre.",
+                        width="stretch",
+                    )
+                st.markdown(f"[View the source dataset]({preset.source})")
         if preset.physics:
             with st.expander("Physics behind this design"):
                 st.write(preset.physics)
@@ -203,6 +215,11 @@ def _editor() -> Project | None:
                 "Fixed artwork · 35 × 55 in · 20 across. Loads its own hexagonal grid "
                 "and spacing. Keeps your colours and tab settings."
             )
+            if preset.project.allow_overhang:
+                st.caption(
+                    "This preset enables tips beyond the board. Centre the 35 × 55 in layout "
+                    "on a 39 × 59 in backing to keep all tips within its edges."
+                )
         elif not preset.keep_name_and_shape:
             st.caption(
                 "Loads the design name, equations, base shape, lean and height. "
